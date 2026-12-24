@@ -80,9 +80,11 @@ A layout may have patterns by words and a column rule. They check each other: if
 2. **Trial.** Each candidate runs on up to 40 documents. It is dropped if it does not find the example. A shortened label or a shape is also dropped if it finds different values on one page: "Date" on its own would match any date.
 3. **Choice.** The best has the most examples right, then the most documents matched, then the more specific kind. Up to two more are kept if they cover documents the first one misses.
 
-A column rule (`columns.rules_for`) is added when the value shares its line with a row name and other amounts, or is alone under a heading. It names the row or heading and says where the value is relative to it.
+A column rule (`columns.rules_for`) is added when the value has a name to its left on the line, or is alone under a heading. It names the row or heading and says where the value is relative to it. A second rule is kept if the first does not get every example right.
 
 Patterns typed by the user have the type `custom`. They stay when a field learns from a new example, and are tried first.
+
+If a column rule gets every example right, patterns by words that get one wrong are dropped.
 
 Patterns run in the `regex` module, because it can stop one that takes too long.
 
@@ -97,4 +99,11 @@ Documents are untrusted, and so are other websites open in the same browser.
 
 ## The page
 
-`main.js` shows the home page or a project, depending on the address. `project.js` keeps the state; every change goes to the server, and then everything is fetched and drawn again. `dom.js` has the element builder, dialogs and messages. `theme.js` runs before the first paint so that the light or dark choice does not flash.
+`main.js` shows the home page or a project, depending on the address. `project.js` keeps the state; every change goes to the server, and then everything is fetched and drawn again. In the background, an open document is left alone.
+
+- `table.js` draws the table, with `grid.js` for the arrow keys and `sort.js` for the order.
+- `viewer.js` draws one document: its pages (`page.js`) or its text. Each page is a picture with an SVG over it whose units are the page's points, so the words from `geometry` are drawn and clicked where they were printed. `inspector.js` lists its values.
+- `fill.js` goes through `gaps`, one question at a time. An answer is saved as an example, a typed value or a check, and the first gap that is left is asked next.
+- `sidebar.js` and `layouts.js` list the documents under their layouts, and `adding.js` sends new PDFs.
+
+`dom.js` has the element builder, dialogs and messages. `theme.js` runs before the first paint so that the light or dark choice does not flash.

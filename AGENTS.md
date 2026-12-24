@@ -10,6 +10,7 @@ nikkoParse is a local Flask app that pulls values out of similar PDFs. Read [ARC
 .venv/bin/pip install -r requirements-dev.txt
 .venv/bin/python -m pytest                   # everything
 .venv/bin/python -m pytest tests/test_patterns.py -k label
+.venv/bin/python -m bench --digital          # how often values are found, on made-up documents
 ```
 
 To try something without touching real projects, set `NIKKOPARSE_DATA` to another folder.
@@ -21,6 +22,8 @@ To try something without touching real projects, set `NIKKOPARSE_DATA` to anothe
 - Python 3.9 has to work: start each module with `from __future__ import annotations`, and do not use `match`.
 - `core/` must not import Flask. `api/` should stay thin.
 - Change projects only inside `storage.editing()`.
+- After a change to how values are found, run `python -m bench` before and after. A wrong value with no flag is worse than a blank one. Do not write code that knows the benchmark's wording.
+- Patterns belong to a layout. Never use one layout's patterns to fill in another's values: offer them as `guesses`.
 - Run patterns only through `patterns.find_all`, which limits their time, and check ones from outside with `check_pattern`.
 - Raise `NikkoParseError` or a subclass for anything the user can act on. Its message is shown as it is, so write a plain sentence.
 - In JavaScript, build elements with `el()` from `dom.js`. No `innerHTML`, inline handlers or inline styles: the Content Security Policy blocks the last two.

@@ -63,14 +63,18 @@ function dragged(words, anchor, x) {
   return line.slice(from, to + 1);
 }
 
-/** One box per printed line around a span of the text, trimmed where it ends inside a word. */
+/**
+ * One box per printed line around a span of the text, trimmed where it ends
+ * inside a word. Widths are estimates, so a single character is not cut off.
+ */
 function boxes(words, start, end) {
   const out = [];
   for (const w of words) {
     if (w.start >= end || w.end <= start) continue;
     const each = (w.x1 - w.x0) / (w.end - w.start);
-    const x0 = w.x0 + Math.max(start - w.start, 0) * each;
-    const x1 = w.x1 - Math.max(w.end - end, 0) * each;
+    const cut = (n) => (n > 1 ? n * each : 0);
+    const x0 = w.x0 + cut(start - w.start);
+    const x1 = w.x1 - cut(w.end - end);
     const box = out.find((b) => b.page === w.page && level(b, w));
     if (box) {
       Object.assign(box, {

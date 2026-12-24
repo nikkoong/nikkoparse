@@ -25,6 +25,13 @@ _VALUES = [re.compile(value_pattern(kind), re.IGNORECASE) for kind in _KINDS]
 _SHORT_RUN = 6
 _SENTENCE = re.compile(r"[^\W\d_]{3}[.!?;] ")
 _TIME = re.compile(r"\d:\d")
+# How wide letters are in most fonts, as a share of the height; the rest are about 0.55
+_WIDTHS = {
+    c: width
+    for chars, width in (("ijl.,:;'|!", 0.25), (" ftrI()[]/-\"", 0.32), ("ABCDEFGHKNOPQRSTUVXYZw", 0.7), ("mMW@%", 0.87))
+    for c in chars
+}
+_EVEN = re.compile("cour|mono|consol|menlo|typewriter", re.IGNORECASE)  # fonts with one width for all
 # How many characters a column may wander in the laid-out text
 _DRIFT = 4
 
@@ -54,6 +61,7 @@ class _Piece(NamedTuple):
     x1: float
     y1: float
     confidence: float
+    edges: list[float]  # where each character begins, and the last one ends
 
 
 class _Item(NamedTuple):
@@ -87,15 +95,14 @@ def read_words(raw: dict[str, Any]) -> list[Word]:
         for run in _runs(content, aligned):
             for group in _grouped(run):
                 for offset, p, start, end in group:
-                    per_char = (p.x1 - p.x0) / len(p.text)
                     words.append(
                         Word(
                             at + offset + start,
                             at + offset + end,
                             number,
-                            p.x0 + start * per_char,
+                            p.edges[start],
                             p.y0,
-                            p.x0 + end * per_char,
+                            p.edges[end],
                             p.y1,
                             p.confidence,
                             groups,
@@ -106,7 +113,7 @@ def read_words(raw: dict[str, Any]) -> list[Word]:
 
 
 def _split(item: Any, number: int) -> _Item | None:
-    """One item as words, with its width shared out by character count."""
+    """One item as words, with its width shared out between the characters."""
     try:
         text = str(item["text"])
         x, y, width, height = (float(item[key]) for key in ("x", "y", "width", "height"))
@@ -117,12 +124,17 @@ def _split(item: Any, number: int) -> _Item | None:
         return None
     # Text running up or down the page cannot be shared out from left to right
     upright = height <= 2 * width or len(text) <= 2
-    per_char = width / len(text)
+    even = _EVEN.search(str(item.get("font_name") or ""))
+    widths = [1.0 if even else _WIDTHS.get(c, 0.55) for c in text]
+    each = width / sum(widths)
+    edges = [x + w * each for w in accumulate(widths, initial=0.0)]
     lead = len(text) - len(text.lstrip())
     words = []
     for m in re.finditer(r"\S+", text):
-        x0, x1 = (x + m.start() * per_char, x + m.end() * per_char) if upright else (x, x + width)
-        words.append(_Piece(m.group(), m.start() - lead, number, x0, y, x1, y + height, confidence))
+        # Each word of text that runs up the page is as wide as the whole
+        n = len(m.group())
+        own = edges[m.start() : m.end() + 1] if upright else [x + width * i / n for i in range(n + 1)]
+        words.append(_Piece(m.group(), m.start() - lead, number, own[0], y, own[-1], y + height, confidence, own))
     return _Item(text.strip(), words)
 
 

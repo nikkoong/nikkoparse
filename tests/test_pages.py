@@ -15,7 +15,7 @@ TEXT = "Total due: $48.10\fPaid: 03/14/2026"
 
 
 def _item(text: str, x: float, y: float) -> dict[str, Any]:
-    return {"text": text, "x": x, "y": y, "width": 6.0 * len(text), "height": 10.0, "confidence": 1.0}
+    return {"text": text, "x": x, "y": y, "width": 6.0 * len(text), "height": 10.0, "font_name": "Courier"}
 
 
 @pytest.fixture

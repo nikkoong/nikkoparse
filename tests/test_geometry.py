@@ -9,8 +9,9 @@ from core.liteparse import text_of
 
 
 def item(text: str, x: float, y: float, confidence: float = 1.0) -> dict[str, Any]:
-    """An item five points wide per character and ten high."""
-    return {"text": text, "x": x, "y": y, "width": 5.0 * len(text), "height": 10.0, "confidence": confidence}
+    """An item in a typewriter font, five points wide per character and ten high."""
+    box = {"x": x, "y": y, "width": 5.0 * len(text), "height": 10.0}
+    return {"text": text, **box, "confidence": confidence, "font_name": "Courier"}
 
 
 def page(text: str, *items: dict[str, Any]) -> dict[str, Any]:
@@ -39,6 +40,12 @@ class TestPositions:
         assert (total.x0, total.y0, total.x1, total.y1) == (100, 20, 125, 30)
         assert (due.x0, due.x1) == (130, 145)
         assert due.confidence == 0.5
+
+    def test_narrow_letters_take_less_room(self):
+        raw = {"pages": [page("ill WWW", {**item("ill WWW", 0, 0), "font_name": "Helvetica"})]}
+        ill, www = geometry.read_words(raw)
+        assert ill.x1 - ill.x0 < 0.4 * (www.x1 - www.x0)
+        assert (ill.x0, round(www.x1, 6)) == (0, 35)
 
     def test_offsets_run_across_pages_and_empty_ones_are_skipped(self):
         raw = {"pages": [page("One", item("One", 0, 0)), page(""), page("Two", item("Two", 0, 0))]}

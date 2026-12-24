@@ -28,7 +28,7 @@ export function drawTable(ctx) {
     fields.length === 0
       ? el('section', { class: 'empty' },
         el('h2', {}, suggestions.length ? 'Or pick your own' : 'Pick the values you want'),
-        el('p', {}, 'Open a document and select a value. nikkoParse looks at the words around it and finds the same value in the others.'),
+        el('p', {}, 'Open a document and click a value. nikkoParse finds the same value in the others.'),
         button(`Open ${rows[0].filename}`, () => ctx.open(rows[0].filename)))
       : drawSheet(ctx));
 }
