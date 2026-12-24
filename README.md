@@ -47,7 +47,7 @@ If a document defeats all this, you can write the regular expression yourself.
 - The text of your documents is kept in `~/Documents/NikkoParse_Data`, unencrypted. A project keeps a copy of each PDF there too, unless you turn that off. For a PDF with a password it keeps pictures of the pages instead. Set `NIKKOPARSE_DATA` to use another folder.
 - LiteParse downloads language data for OCR the first time it meets a scan. Nothing else uses the internet after setup.
 
-Projects from earlier versions are converted when you open them. Do not open them in an older nikkoParse after that. The old `project.json` is kept beside the new one as `project.v1.json` or `project.v2.json`.
+Projects from earlier versions are all converted the first time you start this one. Do not open them in an older nikkoParse after that. The old `project.json` is kept beside the new one as `project.v1.json` or `project.v2.json`.
 
 ## Limits
 
