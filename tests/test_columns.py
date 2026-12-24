@@ -116,6 +116,17 @@ class TestColumnRule:
         cell = read_cell(field, docs["c"])
         assert (cell["value"], cell["unsure"]) == ("1,850.00", False)
 
+    def test_the_place_of_a_date_in_a_sentence_means_nothing(self) -> None:
+        def letter(name: str, day: str) -> Printed:
+            text = f"for {name}, issued on"
+            return [[(40, "Invoice"), (80, "2980"), (105, text), (110 + 5 * len(text), day)]]
+
+        docs = {"a": document("a", letter("Jo", "01/02/2026")), "b": document("b", letter("Alexandra", "03/04/2026"))}
+        field = picked(docs, "a", "01/02/2026")
+        assert all(p["type"] != "column" for p in field["regex_patterns"])
+        cell = read_cell(field, docs["b"])
+        assert (cell["value"], cell["unsure"]) == ("03/04/2026", False)
+
     def test_a_single_value_beside_its_name(self) -> None:
         """A scan may run the words of two lines together, but not their places."""
         docs = {

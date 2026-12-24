@@ -1,0 +1,2 @@
+# nikkoParse has to run on this version
+target-version = "py39"

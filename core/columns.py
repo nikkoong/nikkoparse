@@ -258,7 +258,10 @@ def rules_for(page: Page, value: str, start: int, kind: str) -> list[dict[str, A
             if heading:
                 return [_rule(heading, "under", cell.y0 - heading.y0)]
             name = next((row[j] for j in range(i - 1, -1, -1) if _names_a_row(row, j)), None)
-            if name is None:
+            # In a sentence the place depends on the words before it, which are enough there
+            before = row[i - 1] if i else cell
+            in_words = i and not before.is_value and cell.x0 - before.x1 <= _APART * (cell.y1 - cell.y0)
+            if name is None or in_words:
                 return []
             # Amounts usually line up on the right, but not in every document
             edges = ("right", "left") if kind in ("money", "number", "percent") else ("left", "right")

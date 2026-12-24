@@ -80,7 +80,7 @@ A layout may have patterns by words and a column rule. They check each other: if
 2. **Trial.** Each candidate runs on up to 40 documents. It is dropped if it does not find the example. A shortened label or a shape is also dropped if it finds different values on one page: "Date" on its own would match any date.
 3. **Choice.** The best has the most examples right, then the most documents matched, then the more specific kind. Up to two more are kept if they cover documents the first one misses.
 
-A column rule (`columns.rules_for`) is added when the value has a name to its left on the line, or is alone under a heading. It names the row or heading and says where the value is relative to it. A second rule is kept if the first does not get every example right.
+A column rule (`columns.rules_for`) is added when the value has a name to its left on the line, or is alone under a heading. In a sentence there is none, as the place depends on the words before it. It names the row or heading and says where the value is relative to it. A second rule is kept if the first does not get every example right.
 
 Patterns typed by the user have the type `custom`. They stay when a field learns from a new example, and are tried first.
 
