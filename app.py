@@ -14,6 +14,7 @@ from werkzeug.exceptions import HTTPException
 
 from api.fields import fields_bp
 from api.files import files_bp
+from api.layouts import layouts_bp
 from api.projects import projects_bp
 from api.results import results_bp
 from core import liteparse, storage
@@ -29,7 +30,7 @@ def create_app() -> Flask:
     app = Flask(__name__, static_folder="static")
     app.config["MAX_CONTENT_LENGTH"] = 200 * 1024 * 1024
     app.json.sort_keys = False  # type: ignore[attr-defined]
-    for blueprint in (projects_bp, files_bp, fields_bp, results_bp):
+    for blueprint in (projects_bp, files_bp, fields_bp, results_bp, layouts_bp):
         app.register_blueprint(blueprint, url_prefix="/api")
 
     @app.before_request

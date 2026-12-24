@@ -8,11 +8,14 @@ import re
 import shutil
 import tempfile
 import unicodedata
-from functools import lru_cache
+from collections.abc import Callable
+from dataclasses import dataclass
+from dataclasses import field as attribute
+from functools import cached_property, lru_cache, partial
 from pathlib import Path
 from typing import IO, Any, NamedTuple
 
-from core import liteparse
+from core import columns, geometry, layouts, liteparse
 from core.errors import NikkoParseError, NotFoundError
 from core.storage import (
     Project,
@@ -33,6 +36,21 @@ logger = logging.getLogger(__name__)
 PAGE_LIMIT = 50
 
 Entry = dict[str, Any]
+
+
+@dataclass(frozen=True)
+class Doc:
+    """A readable document, as the engine sees it."""
+
+    name: str
+    text: str
+    layout: str | None = None
+    load: Callable[[], columns.Page] | None = attribute(default=None, repr=False, compare=False)
+
+    @cached_property
+    def page(self) -> columns.Page:
+        """Where the text is on the page, read when first needed. Empty if not recorded."""
+        return self.load() if self.load else columns.Page([], self.text)
 
 
 class _Upload(NamedTuple):
@@ -115,7 +133,41 @@ def add_document(project_id: str, name: str, stream: IO[bytes], password: str | 
 
         upload = _read(pdf, digest, password, project["keep_pdfs"])
         with editing(project_id) as project:
-            return _file_away(project_id, project, filename, upload)
+            result = _file_away(project_id, project, filename, upload)
+            _place(project_id, project)
+            if result["parsed"]:
+                result["layout"] = find_file(project, result["filename"])["layout"]
+            return result
+
+
+def _place(project_id: str, project: Project) -> None:
+    """Give documents without a layout one. Called inside ``editing``."""
+    if all(f["layout"] or not f["parsed"] for f in project["files"]):
+        return
+    texts = {}
+    for f in project["files"]:
+        if f["parsed"] and (text := _stored_text(project_id, f)) is not None:
+            texts[f["filename"]] = text
+    layouts.assign(project["files"], project["layouts"], texts)
+
+
+def drop_empty_layouts(project: Project) -> None:
+    """Forget layouts that no document has, and what was learned for them.
+
+    When no document is left at all, what was learned is kept for whatever
+    comes next. Called inside ``editing``.
+    """
+    used = {f["layout"] for f in project["files"] if f["layout"]}
+    gone = {one["id"] for one in project["layouts"]} - used
+    project["layouts"] = [one for one in project["layouts"] if one["id"] in used]
+    for schema_field in project["schema"]:
+        kept = []
+        for p in schema_field["regex_patterns"]:
+            if p.get("layout") not in gone:
+                kept.append(p)
+            elif not used:
+                kept.append({**p, "layout": None})
+        schema_field["regex_patterns"] = kept
 
 
 def _save(stream: IO[bytes], path: Path) -> str:
@@ -280,6 +332,7 @@ def remove_document(project_id: str, filename: str) -> None:
                 field["manual_values"].pop(filename, None)
                 field["checked"].pop(filename, None)
                 field["examples"] = [e for e in field["examples"] if e["file"] != filename]
+            drop_empty_layouts(project)
         # Only once the project no longer lists it. Version 1 could give two files one name on disk.
         if not any(_key(f["filename"]) == _key(filename) for f in project["files"]):
             try:
@@ -359,15 +412,24 @@ def _read_text(path: Path, _modified: int) -> str:
     return liteparse.text_of(read_json(path))
 
 
-def all_texts(project_id: str, project: Project) -> dict[str, str]:
-    """The text of every document that was read, by filename."""
-    texts = {}
+def all_docs(project_id: str, project: Project) -> dict[str, Doc]:
+    """Every document that was read, by filename."""
+    docs = {}
     for f in project["files"]:
         if not f["parsed"]:
             continue
+        name = f["filename"]
         try:
-            texts[f["filename"]] = document_text(project_id, f["filename"])
+            path, modified = _stored(project_id, name)
+            docs[name] = Doc(name, _read_text(path, modified), f["layout"], partial(_read_page, path, modified))
         except NikkoParseError:
-            logger.warning("No text for %s", f["filename"])
-            texts[f["filename"]] = ""
-    return texts
+            logger.warning("No text for %s", name)
+            docs[name] = Doc(name, "", f["layout"])
+    return docs
+
+
+@lru_cache(maxsize=2000)
+def _read_page(path: Path, _modified: int) -> columns.Page:
+    data = read_json(path)
+    words = geometry.read_words(data) if isinstance(data, dict) else []
+    return columns.Page(words, liteparse.text_of(data))

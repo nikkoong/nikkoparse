@@ -16,27 +16,29 @@ class KnownField(NamedTuple):
     value_type: str
     label: str
     wordings: tuple[str, ...]
+    # Too general to look for in running text, but clear when they are a whole label
+    labels: tuple[str, ...] = ()
 
 
 KNOWN_FIELDS: list[KnownField] = [
     # Billing
-    KnownField("billing", "money", "Total Amount Due", ("total amount due", "amount due", "total due",)),
+    KnownField("billing", "money", "Total Amount Due", ("total amount due", "amount due", "total due",), ("please pay", "amount to pay", "total to pay",)),
     KnownField("billing", "money", "Amount Due", ("amount due", "balance due",)),
     KnownField("billing", "money", "Balance Due", ("balance due", "balance owing",)),
     KnownField("billing", "money", "Amount Owed", ("amount owed", "you owe",)),
     KnownField("billing", "money", "Previous Balance", ("previous balance", "prior balance", "balance forward",)),
     KnownField("billing", "money", "Current Charges", ("current charges", "new charges", "charges this period",)),
-    KnownField("billing", "money", "Payments Received", ("payments received", "payment applied", "credit applied",)),
+    KnownField("billing", "money", "Payments Received", ("payments received", "payment applied", "credit applied",), ("payments",)),
     KnownField("billing", "money", "Past Due Amount", ("past due amount", "past due", "overdue balance", "overdue amount",)),
-    KnownField("billing", "money", "Subtotal", ("subtotal", "sub total", "pre-tax total",)),
-    KnownField("billing", "money", "Tax Amount", ("tax amount", "tax", "sales tax",)),
+    KnownField("billing", "money", "Subtotal", ("subtotal", "sub total", "pre-tax total",), ("net", "net amount", "merchandise", "goods total", "zwischensumme", "sous-total", "netto",)),
+    KnownField("billing", "money", "Tax Amount", ("tax amount", "tax", "sales tax",), ("vat", "gst", "hst", "mwst", "ust", "tva", "iva", "total tax", "total vat",)),
     KnownField("billing", "money", "Sales Tax", ("sales tax", "state tax",)),
-    KnownField("billing", "money", "Grand Total", ("grand total", "invoice total", "total",)),
-    KnownField("billing", "text", "Invoice Number", ("invoice number", "invoice #", "invoice no",)),
-    KnownField("billing", "date", "Invoice Date", ("invoice date", "billing date", "statement date",)),
-    KnownField("billing", "date", "Due Date", ("due date", "payment due", "please pay by",)),
+    KnownField("billing", "money", "Grand Total", ("grand total", "invoice total", "total",), ("gross", "gross amount", "total amount", "please pay this amount", "gesamtbetrag", "gesamtsumme", "total ttc",)),
+    KnownField("billing", "text", "Invoice Number", ("invoice number", "invoice #", "invoice no",), ("invoice", "inv no", "inv #", "invoice num", "rechnung nr", "rechnungsnummer", "facture no",)),
+    KnownField("billing", "date", "Invoice Date", ("invoice date", "billing date", "statement date",), ("date", "date of issue", "issue date", "date issued", "bill date", "datum", "rechnungsdatum",)),
+    KnownField("billing", "date", "Due Date", ("due date", "payment due", "please pay by",), ("pay by", "pay before", "due", "payment due date", "due by", "zahlbar bis", "fällig am",)),
     KnownField("billing", "date_range", "Billing Period", ("billing period", "service period", "statement period",)),
-    KnownField("billing", "text", "Account Number", ("account number", "account #", "acct no",)),
+    KnownField("billing", "text", "Account Number", ("account number", "account #", "acct no",), ("account no", "a/c no",)),
     KnownField("billing", "text", "Customer Number", ("customer number", "customer #", "customer id",)),
     KnownField("billing", "text", "PO Number", ("po number", "purchase order", "p.o. number",)),
     KnownField("billing", "text", "Vendor Name", ("vendor name", "vendor", "supplier", "from",)),

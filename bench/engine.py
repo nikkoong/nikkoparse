@@ -10,7 +10,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, NamedTuple
 
-from core import liteparse
+from core import columns, liteparse
+from core.documents import Doc as Seen
 from core.extractor import read_cell
 from core.fields import add_example, new_field, teach
 from core.suggester import suggest
@@ -41,6 +42,12 @@ class Doc:
     def words(self) -> list[Any]:
         return geometry.read_words(self.raw) if geometry else []
 
+    found: str | None = None  # the layout the app would put it in, set by ``arrange``
+
+    @cached_property
+    def seen(self) -> Seen:
+        return Seen(self.name, self.text, self.found, lambda: columns.Page(self.words, self.text))
+
 
 class Cell(NamedTuple):
     value: str | None
@@ -60,25 +67,31 @@ def word_at(doc: Doc, page: int, x: float, y: float) -> tuple[int, int] | None:
     return None
 
 
+def arrange(docs: dict[str, Doc]) -> None:
+    """Group a project's documents, as adding them to the app would."""
+    for name, layout in (group(docs) or {}).items():
+        docs[name].found = layout
+
+
 def learn(label: str, picks: list[tuple[str, str, int]], docs: dict[str, Doc]) -> dict[str, Any]:
     """A field taught by picking (document, value, position) in turn."""
     field = new_field(label)
     field["value_type"] = None
-    texts = {name: d.text for name, d in docs.items()}
+    seen = {name: d.seen for name, d in docs.items()}
     for name, value, position in picks:
         add_example(field, name, value, position)
-        teach(field, texts)
+        teach(field, seen, [seen[name].layout])
     return field
 
 
 def read(field: dict[str, Any], doc: Doc) -> Cell:
-    cell = read_cell(field, doc.name, doc.text)
+    cell = read_cell(field, doc.seen)
     return Cell(cell["value"], cell["start"], bool(cell["unsure"]))
 
 
 def suggestions(docs: dict[str, Doc]) -> list[dict[str, Any]]:
     """The fields that would be offered for a new project."""
-    return suggest([], {name: d.text for name, d in docs.items()})
+    return suggest([], {name: d.seen for name, d in docs.items()})
 
 
 def group(docs: dict[str, Doc]) -> dict[str, str] | None:

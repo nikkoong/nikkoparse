@@ -165,9 +165,10 @@ class TestVersion2:
 
     def test_new_keys_and_the_same_values(self, old: Path) -> None:
         project = storage.load_project("bills")
-        assert (project["version"], project["keep_pdfs"], project["layouts"]) == (3, True, [])
-        new_keys = {"sha256": None, "layout": None, "layout_by_hand": False, "has_pdf": False}
-        assert project["files"] == [{**f, **new_keys} for f in self.FILES]
+        assert (project["version"], project["keep_pdfs"]) == (3, True)
+        assert project["layouts"] == [{"id": "l1", "name": "Layout 1"}]
+        new_keys = {"sha256": None, "layout_by_hand": False, "has_pdf": False}
+        assert project["files"] == [{**f, **new_keys, "layout": "l1" if f["parsed"] else None} for f in self.FILES]
         field = project["schema"][0]
         assert field["checked"] == {}
         assert field["regex_patterns"] == [{**self.SCHEMA[0]["regex_patterns"][0], "layout": None}]

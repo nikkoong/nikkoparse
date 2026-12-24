@@ -58,7 +58,7 @@ class TestIdentity:
         entry = add(project, "statement.pdf", "January")
         assert entry == {
             "filename": "statement.pdf", "parsed": True, "added_at": entry["added_at"], "error": None,
-            "sha256": hashlib.sha256(b"January").hexdigest(), "layout": None, "layout_by_hand": False,
+            "sha256": hashlib.sha256(b"January").hexdigest(), "layout": "l1", "layout_by_hand": False,
             "has_pdf": True, "outcome": "added",
         }
         assert "outcome" not in storage.load_project(project)["files"][0]

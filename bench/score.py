@@ -40,10 +40,13 @@ def read_sets(sets: list[DocSet], work: Path) -> dict[str, dict[str, engine.Doc]
             s.name: {d.name: pool.submit(parse, d.path) for d in s.documents}
             for s in sets
         }
-        return {
+        docs = {
             s.name: {d.name: engine.Doc(d.name, raws[s.name][d.name].result(), d.layout) for d in s.documents}
             for s in sets
         }
+    for of_one_set in docs.values():
+        engine.arrange(of_one_set)
+    return docs
 
 
 def click(doc: engine.Doc, spot: Spot) -> tuple[str, int] | None:

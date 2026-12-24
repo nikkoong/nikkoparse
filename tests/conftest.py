@@ -15,6 +15,12 @@ if str(REPO_ROOT) not in sys.path:
 
 from app import create_app  # noqa: E402
 from core import liteparse  # noqa: E402
+from core.documents import Doc  # noqa: E402
+
+
+def as_docs(texts: dict[str, str], layout: str | None = None) -> dict[str, Doc]:
+    """Documents without positions, all of one layout."""
+    return {name: Doc(name, text, layout) for name, text in texts.items()}
 
 
 @pytest.fixture(autouse=True)

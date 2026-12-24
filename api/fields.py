@@ -5,8 +5,7 @@ from __future__ import annotations
 from flask import Blueprint, Response, jsonify
 
 from api.common import body, text
-from core import ai_prompt
-from core.documents import all_texts, find_file
+from core.documents import all_docs, find_file
 from core.errors import NikkoParseError
 from core.extractor import try_field
 from core.fields import (
@@ -30,7 +29,7 @@ fields_bp = Blueprint("fields", __name__)
 def get_suggestions(project_id: str) -> Response:
     """Fields the documents seem to share."""
     project = load_project(project_id)
-    return jsonify(suggest(project["schema"], all_texts(project_id, project)))
+    return jsonify(suggest(project["schema"], all_docs(project_id, project)))
 
 
 @fields_bp.post("/projects/<project_id>/fields/preview")
@@ -38,7 +37,7 @@ def preview_field(project_id: str) -> Response:
     """What picking a value would find in every document. Saves nothing."""
     data = body()
     project = load_project(project_id)
-    texts = all_texts(project_id, project)
+    docs = all_docs(project_id, project)
     filename, value = text(data, "file"), text(data, "value")
     find_file(project, filename)
     if data.get("field_id"):
@@ -47,10 +46,11 @@ def preview_field(project_id: str) -> Response:
     else:
         field = new_field("New")
         field["value_type"] = None
-        label = label_for(Example(filename, value.strip(), data.get("position")), texts.get(filename, ""))
+        text_there = docs[filename].text if filename in docs else ""
+        label = label_for(Example(filename, value.strip(), data.get("position")), text_there)
     add_example(field, filename, value, data.get("position"))
-    teach(field, texts)
-    return jsonify({"label": label, "value_type": field["value_type"], "rows": try_field(field, texts)})
+    teach(field, docs, [docs[filename].layout] if filename in docs else [])
+    return jsonify({"label": label, "value_type": field["value_type"], "rows": try_field(field, docs)})
 
 
 @fields_bp.post("/projects/<project_id>/fields")
@@ -65,7 +65,8 @@ def pick_value(project_id: str) -> Response:
             field = new_field(text(data, "label"))
             field["value_type"] = None
         add_example(field, data["file"], text(data, "value"), data.get("position"))
-        teach(field, all_texts(project_id, project))
+        docs = all_docs(project_id, project)
+        teach(field, docs, [docs[data["file"]].layout] if data["file"] in docs else [])
         if not field["field_id"]:
             insert_field(project, field)
     return jsonify(field)
@@ -80,7 +81,10 @@ def accept_suggestions(project_id: str) -> Response:
     added = [restore_field(f) for f in data["fields"][:100]]
     index = data.get("index")
     with editing(project_id) as project:
+        layouts = {None, *(one["id"] for one in project["layouts"])}
         for field in added:
+            # A layout may have gone since the field was suggested or deleted
+            field["regex_patterns"] = [p for p in field["regex_patterns"] if p["layout"] in layouts]
             insert_field(project, field, index if isinstance(index, int) else None)
     return jsonify(added)
 
@@ -98,7 +102,7 @@ def update_field(project_id: str, field_id: str) -> Response:
                 raise NikkoParseError("That is not a type of value.")
             if data["value_type"] != field["value_type"]:
                 field["value_type"] = data["value_type"]
-                teach(field, all_texts(project_id, project))
+                teach(field, all_docs(project_id, project))
         if "regex_patterns" in data:
             field["regex_patterns"] = clean_patterns(data["regex_patterns"])
         if isinstance(data.get("index"), int):
@@ -122,31 +126,4 @@ def try_patterns(project_id: str) -> Response:
     """What some patterns find in every document. Saves nothing."""
     field = new_field("Trial")
     field["regex_patterns"] = clean_patterns(body().get("regex_patterns"))
-    return jsonify(try_field(field, all_texts(project_id, load_project(project_id))))
-
-
-@fields_bp.get("/projects/<project_id>/ai-prompt")
-def get_ai_prompt(project_id: str) -> Response:
-    """A prompt to copy into an AI assistant. It contains document text."""
-    project = load_project(project_id)
-    texts = all_texts(project_id, project)
-    if not texts:
-        raise NikkoParseError("Add a document first.")
-    return jsonify({"prompt": ai_prompt.build_prompt(project["schema"], texts)})
-
-
-@fields_bp.post("/projects/<project_id>/ai-reply")
-def read_ai_reply(project_id: str) -> Response:
-    """Take in an assistant's reply. Fields that exist get the new patterns."""
-    fields = ai_prompt.read_reply(text(body(), "reply"))
-    updated = 0
-    with editing(project_id) as project:
-        by_label = {f["label"].casefold(): f for f in project["schema"]}
-        for field in fields:
-            existing = by_label.get(field["label"].casefold())
-            if existing:
-                existing["regex_patterns"] = field["regex_patterns"]
-                updated += 1
-            else:
-                insert_field(project, field)
-    return jsonify({"added": len(fields) - updated, "updated": updated})
+    return jsonify(try_field(field, all_docs(project_id, load_project(project_id))))

@@ -16,6 +16,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from core import layouts, liteparse
 from core.errors import UnreadableDataError
 
 logger = logging.getLogger(__name__)
@@ -55,7 +56,23 @@ def migrate_project(old: dict[str, Any], folder: Path) -> dict[str, Any]:
         project = _from_version_1(project, folder)
     if project["version"] == 2:
         project = _from_version_2(project)
+        layouts.assign(project["files"], project["layouts"], _stored_texts(project["files"], folder))
     return project
+
+
+def _stored_texts(files: list[dict[str, Any]], folder: Path) -> dict[str, str]:
+    """The text of each document that was read, as far as it can be had."""
+    texts = {}
+    for f in files:
+        stem = f["filename"].rsplit(".", 1)[0]
+        if not f["parsed"] or stem in ("", ".", "..") or "/" in stem:
+            continue
+        try:
+            raw = json.loads((folder / "raw" / f"{stem}.json").read_text(encoding="utf-8"))
+            texts[f["filename"]] = liteparse.text_of(raw)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            logger.warning("A document with no readable text was not given a layout")
+    return texts
 
 
 def _from_version_2(old: dict[str, Any]) -> dict[str, Any]:

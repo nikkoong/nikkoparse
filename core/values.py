@@ -50,7 +50,8 @@ _AFTER = {
     "code": r"(?!\w)",
 }
 
-_FLAGS = re.IGNORECASE | re.MULTILINE
+# Each kind ready to run: these are asked about every word of every document
+WHOLE = {kind: re.compile(pattern, re.IGNORECASE | re.MULTILINE) for kind, pattern in PATTERNS.items()}
 
 
 def value_pattern(kind: str) -> str:
@@ -59,7 +60,7 @@ def value_pattern(kind: str) -> str:
 
 
 def _is(kind: str, value: str) -> bool:
-    return re.fullmatch(PATTERNS[kind], value, _FLAGS) is not None
+    return WHOLE[kind].fullmatch(value) is not None
 
 
 def detect_type(value: str) -> str:

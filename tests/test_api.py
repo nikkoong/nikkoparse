@@ -209,22 +209,159 @@ class TestResults:
         assert to_delimited(rows, "\t") == "-118.40\t-$118.40\t'-1+cmd|x\t+1 555\t'@x\n"
 
 
-class TestAi:
-    def test_the_prompt_carries_the_documents(self, client: FlaskClient, bills: str) -> None:
-        prompt = client.get(f"/api/projects/{bills}/ai-prompt").json["prompt"]
-        assert "bill-1.pdf" in prompt
-        assert "Total due" in prompt
+POWER = "Juniper Valley Power\nElectricity account statement\nAccount: A-{n}\nTotal due: $1{n}.00\nThank you for your custom\n"
+WATER = "Larkspur Water Company\nQuarterly metering notice\nReference {n}{n}{n}\nPlease remit: $2{n}.00\nQuestions? Telephone us\n"
 
-    def test_a_reply_with_chatter_around_it(self, client: FlaskClient, bills: str) -> None:
-        reply = (
-            'Sure! ```json\n{"fields": [{"label": "account", "pattern": "(A-\\\\d)"}, '
-            '{"label": "Total", "value_type": "money", "pattern": "due: (\\\\S+)"}]}\n``` Enjoy'
-        )
-        result = client.post(f"/api/projects/{bills}/ai-reply", json={"reply": reply})
-        assert result.json == {"added": 1, "updated": 1}
-        assert _cells(client, bills, "total") == ["$1,100.50", "$1,200.50"]
 
-    @pytest.mark.parametrize("reply", ["", "hello", "{}", '{"fields": [5]}', '{"fields": [{"label": "x", "pattern": "("}]}'])
-    def test_unusable_replies(self, client: FlaskClient, bills: str, reply: str) -> None:
-        response = client.post(f"/api/projects/{bills}/ai-reply", json={"reply": reply})
+@pytest.fixture
+def mixed(client: FlaskClient, fake_liteparse: None) -> str:
+    """Two power bills and two water bills, with the total picked in one power bill."""
+    project_id = client.post("/api/projects", json={"name": "Mixed"}).json["id"]
+    for n in (1, 2):
+        _upload(client, project_id, f"power-{n}.pdf", POWER.format(n=n))
+        _upload(client, project_id, f"water-{n}.pdf", WATER.format(n=n))
+    pick = {"file": "power-1.pdf", "value": "$11.00", "label": "Total"}
+    assert client.post(f"/api/projects/{project_id}/fields", json=pick).status_code == 200
+    return project_id
+
+
+def _results(client: FlaskClient, project_id: str) -> dict[str, Any]:
+    return client.get(f"/api/projects/{project_id}/results").json
+
+
+def _by_name(client: FlaskClient, project_id: str, field: str = "total") -> dict[str, dict[str, Any]]:
+    return {r["filename"]: r["cells"][field] for r in _results(client, project_id)["rows"]}
+
+
+class TestLayouts:
+    def test_documents_are_grouped_as_they_are_added(self, client: FlaskClient, mixed: str) -> None:
+        results = _results(client, mixed)
+        assert results["layouts"] == [
+            {"id": "l1", "name": "Juniper Valley Power", "count": 2},
+            {"id": "l2", "name": "Larkspur Water Company", "count": 2},
+        ]
+        assert [r["layout"] for r in results["rows"]] == ["l1", "l1", "l2", "l2"]
+
+    def test_patterns_stay_with_their_layout_and_are_offered_elsewhere(self, client: FlaskClient, mixed: str) -> None:
+        cells = _by_name(client, mixed)
+        assert cells["power-2.pdf"]["value"] == "$12.00"
+        assert cells["water-1.pdf"]["value"] is None
+        assert cells["water-1.pdf"]["attention"]
+        assert _results(client, mixed)["gaps"] == [
+            {"field_id": "total", "filename": "water-1.pdf", "reason": "layout", "count": 2}
+        ]
+
+    def test_guesses_are_never_values(self, client: FlaskClient, mixed: str) -> None:
+        path = f"/api/projects/{mixed}"
+        client.patch(f"{path}/fields/total", json={"regex_patterns": [{"pattern": r"(\$\d+\.00)", "layout": "l1"}]})
+        cell = _by_name(client, mixed)["water-2.pdf"]
+        assert (cell["value"], [g["value"] for g in cell["guesses"]]) == (None, ["$22.00"])
+
+    def test_a_pick_teaches_only_its_layout(self, client: FlaskClient, mixed: str) -> None:
+        path = f"/api/projects/{mixed}"
+        before = client.get(path).json["schema"][0]["regex_patterns"]
+        pick = {"file": "water-1.pdf", "value": "$21.00", "field_id": "total"}
+        after = client.post(f"{path}/fields", json=pick).json["regex_patterns"]
+        assert [p for p in after if p["layout"] == "l1"] == before
+        assert {p["layout"] for p in after} == {"l1", "l2"}
+        assert _by_name(client, mixed)["water-2.pdf"]["value"] == "$22.00"
+        assert _results(client, mixed)["gaps"] == []
+
+    def test_rename(self, client: FlaskClient, mixed: str) -> None:
+        path = f"/api/projects/{mixed}/layouts"
+        assert client.patch(f"{path}/l2", json={"name": "Water"}).json == {"id": "l2", "name": "Water"}
+        assert client.patch(f"{path}/l9", json={"name": "x"}).status_code == 404
+        assert client.patch(f"{path}/l2", json={"name": " "}).status_code == 400
+
+    def test_merging_keeps_what_each_taught(self, client: FlaskClient, mixed: str) -> None:
+        path = f"/api/projects/{mixed}"
+        client.post(f"{path}/fields", json={"file": "water-1.pdf", "value": "$21.00", "field_id": "total"})
+        assert client.post(f"{path}/layouts/l2/merge", json={"into": "l2"}).status_code == 400
+        layouts = client.post(f"{path}/layouts/l2/merge", json={"into": "l1"}).json
+        assert [one["id"] for one in layouts] == ["l1"]
+        schema = client.get(path).json["schema"]
+        assert {p["layout"] for p in schema[0]["regex_patterns"]} == {"l1"}
+        assert [c["value"] for c in _by_name(client, mixed).values()] == ["$11.00", "$12.00", "$21.00", "$22.00"]
+
+    def test_merging_moves_suggested_patterns_to_a_layout_without_any(self, client: FlaskClient, mixed: str) -> None:
+        path = f"/api/projects/{mixed}"
+        field = {"label": "Ref", "regex_patterns": [{"type": "label", "pattern": r"Reference (\d+)", "layout": "l2"}]}
+        client.post(f"{path}/fields/accept", json={"fields": [field]})
+        client.post(f"{path}/layouts/l2/merge", json={"into": "l1"})
+        assert _by_name(client, mixed, "ref")["water-2.pdf"]["value"] == "222"
+
+    def test_moving_a_document(self, client: FlaskClient, mixed: str) -> None:
+        path = f"/api/projects/{mixed}"
+        entry = client.patch(f"{path}/files/power-1.pdf/layout", json={"layout": "new"}).json
+        assert (entry["layout"], entry["layout_by_hand"]) == ("l3", True)
+        # The only example went with it, so the layout it left has nothing to go on
+        schema = client.get(path).json["schema"]
+        assert {p["layout"] for p in schema[0]["regex_patterns"]} == {"l3"}
+        assert schema[0]["examples"][0]["file"] == "power-1.pdf"
+        assert _by_name(client, mixed)["power-2.pdf"]["value"] is None
+        client.patch(f"{path}/files/power-1.pdf/layout", json={"layout": "l1"})
+        results = _results(client, mixed)
+        assert [one["id"] for one in results["layouts"]] == ["l1", "l2"]
+        assert _by_name(client, mixed)["power-2.pdf"]["value"] == "$12.00"
+
+    def test_moving_to_nowhere(self, client: FlaskClient, mixed: str) -> None:
+        response = client.patch(f"/api/projects/{mixed}/files/power-1.pdf/layout", json={"layout": "l9"})
+        assert response.status_code == 404
+
+    def test_removing_the_last_document_of_a_layout(self, client: FlaskClient, mixed: str) -> None:
+        path = f"/api/projects/{mixed}"
+        for n in (1, 2):
+            client.delete(f"{path}/files/power-{n}.pdf")
+        project = client.get(path).json
+        assert [one["id"] for one in project["layouts"]] == ["l2"]
+        assert project["schema"][0]["regex_patterns"] == []
+
+    def test_what_was_learned_outlives_the_last_document(self, client: FlaskClient, mixed: str) -> None:
+        path = f"/api/projects/{mixed}"
+        for name in ("water-1", "water-2", "power-1", "power-2"):
+            client.delete(f"{path}/files/{name}.pdf")
+        _upload(client, mixed, "power-3.pdf", POWER.format(n=3))
+        assert _by_name(client, mixed)["power-3.pdf"]["value"] == "$13.00"
+
+
+class TestChecked:
+    def test_confirming_and_taking_back(self, client: FlaskClient, mixed: str) -> None:
+        path = f"/api/projects/{mixed}"
+        names = ["water-1.pdf", "water-2.pdf"]
+        change = {"field_id": "total", "filenames": names, "checked": True}
+        assert client.put(f"{path}/checked", json=change).status_code == 200
+        cell = _by_name(client, mixed)["water-1.pdf"]
+        assert (cell["checked"], cell["attention"]) == (True, False)
+        assert client.get(path).json["schema"][0]["checked"] == dict.fromkeys(names, "")
+        assert _results(client, mixed)["gaps"] == []
+        client.put(f"{path}/checked", json={**change, "checked": False})
+        assert _by_name(client, mixed)["water-1.pdf"]["attention"]
+
+    def test_a_changed_value_is_no_longer_checked(self, client: FlaskClient, mixed: str) -> None:
+        path = f"/api/projects/{mixed}"
+        client.put(f"{path}/checked", json={"field_id": "total", "filenames": ["water-1.pdf"], "checked": True})
+        client.post(f"{path}/fields", json={"file": "water-2.pdf", "value": "$22.00", "field_id": "total"})
+        cell = _by_name(client, mixed)["water-1.pdf"]
+        assert (cell["value"], cell["checked"]) == ("$21.00", False)
+
+    def test_undoing_a_deletion_brings_back_what_was_checked(self, client: FlaskClient, mixed: str) -> None:
+        path = f"/api/projects/{mixed}"
+        client.put(f"{path}/checked", json={"field_id": "total", "filenames": ["power-2.pdf"], "checked": True})
+        before = client.get(path).json["schema"]
+        gone = client.delete(f"{path}/fields/total").json
+        client.post(f"{path}/fields/accept", json={"fields": [gone["field"]], "index": 0})
+        assert client.get(path).json["schema"] == before
+
+    @pytest.mark.parametrize("change", [{"filenames": "x"}, {"checked": 1}, {"field_id": "no"}, {"filenames": ["no"]}])
+    def test_bad_requests(self, client: FlaskClient, mixed: str, change: dict[str, Any]) -> None:
+        body = {"field_id": "total", "filenames": ["power-1.pdf"], "checked": True, **change}
+        assert client.put(f"/api/projects/{mixed}/checked", json=body).status_code in (400, 404)
+
+    @pytest.mark.parametrize(
+        "rule",
+        [{"edge": "top"}, {"edge": "left", "at": "1"}, {"edge": "left", "at": 1}, {"edge": "left", "at": 1e9, "from": 0}],
+    )
+    def test_bad_column_rules(self, client: FlaskClient, mixed: str, rule: dict[str, Any]) -> None:
+        patterns = [{"type": "column", "pattern": "Total", **rule}]
+        response = client.patch(f"/api/projects/{mixed}/fields/total", json={"regex_patterns": patterns})
         assert response.status_code == 400

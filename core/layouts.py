@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from functools import lru_cache
+from typing import Any
 
 import regex as re
 
@@ -99,6 +100,33 @@ def group(texts: Mapping[str, str], existing: Mapping[str, str]) -> dict[str, st
         placed[name] = best
         add(best, traits)
     return placed
+
+
+def assign(files: list[dict[str, Any]], layouts: list[dict[str, str]], texts: Mapping[str, str]) -> None:
+    """Give every file that has text a layout, and record the layouts that are new.
+
+    Files that have one keep it. ``files`` and ``layouts`` are a project's, and
+    are changed in place.
+    """
+    placed = {f["filename"]: f["layout"] for f in files if f["layout"]}
+    groups = group(texts, placed)
+    for f in files:
+        f["layout"] = f["layout"] or groups.get(f["filename"])
+    known = {one["id"] for one in layouts}
+    for layout in dict.fromkeys(groups.values()):
+        if layout not in known:
+            members = [texts[name] for name, there in groups.items() if there == layout and name in texts]
+            layouts.append({"id": layout, "name": new_name(layout, members, layouts)})
+
+
+def new_name(layout: str, texts: Sequence[str], layouts: Sequence[dict[str, str]]) -> str:
+    """What to call a new layout, unlike the names that are taken."""
+    base = name_for(texts) or f"Layout {layout[1:]}"
+    taken = {one["name"].casefold() for one in layouts}
+    name, n = base, 2
+    while name.casefold() in taken:
+        name, n = f"{base} ({n})", n + 1
+    return name
 
 
 def name_for(texts: Sequence[str]) -> str:

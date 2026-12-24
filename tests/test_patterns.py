@@ -6,12 +6,15 @@ import time
 
 import pytest
 
+from core.documents import Doc
 from core.errors import PatternError
 from core.extractor import read_cell, try_field
 from core.fields import add_example, new_field, teach
 from core.patterns import Example, check_pattern, find_all, label_for, learn
+from tests.conftest import as_docs
 from tests.payslips import PAYSLIPS
 
+DOCS = as_docs(PAYSLIPS)
 FIRST = "2026-01.pdf"
 BONUS = "2026-02.pdf"
 
@@ -24,9 +27,9 @@ def _values(value: str, nth: int = 0, file: str = FIRST) -> list[str | None]:
     field = new_field("Field")
     field["value_type"] = None
     add_example(field, file, value, at)
-    teach(field, PAYSLIPS)
+    teach(field, DOCS)
     field["examples"] = []  # so that only the pattern can answer
-    return [row["value"] for row in try_field(field, PAYSLIPS)]
+    return [row["value"] for row in try_field(field, DOCS)]
 
 
 class TestLearn:
@@ -61,7 +64,7 @@ class TestLearn:
         }
         _, patterns = learn([Example("a.pdf", "March 1, 2026", None)], texts)
         field = {**new_field("Statement Date"), "regex_patterns": patterns}
-        assert [r["value"] for r in try_field(field, texts)] == ["March 1, 2026", "April 1, 2026", None]
+        assert [r["value"] for r in try_field(field, as_docs(texts))] == ["March 1, 2026", "April 1, 2026", None]
 
     def test_ocr_smudges_between_label_and_value(self) -> None:
         texts = {"a.pdf": "Ref: A-1", "b.pdf": "Ref:  ~~  A-2"}
@@ -74,9 +77,9 @@ class TestLearn:
         field["value_type"] = None
         add_example(field, "a.pdf", "$5.00", None)
         add_example(field, "b.pdf", "$9.00", None)
-        teach(field, texts)
+        teach(field, as_docs(texts))
         field["examples"] = []
-        assert [r["value"] for r in try_field(field, texts)] == ["$5.00", "$9.00"]
+        assert [r["value"] for r in try_field(field, as_docs(texts))] == ["$5.00", "$9.00"]
 
     def test_value_that_is_not_in_the_text(self) -> None:
         assert learn([Example("a.pdf", "nowhere", None)], {"a.pdf": "something else"}) == ("text", [])
@@ -85,7 +88,7 @@ class TestLearn:
         field = new_field("Ref")
         field["regex_patterns"] = [{"type": "custom", "pattern": r"Mine (\d+)"}]
         add_example(field, "a.pdf", "A-1", None)
-        teach(field, {"a.pdf": "Ref: A-1"})
+        teach(field, as_docs({"a.pdf": "Ref: A-1"}))
         assert field["regex_patterns"][0]["pattern"] == r"Mine (\d+)"
         assert len(field["regex_patterns"]) == 2
 
@@ -127,25 +130,25 @@ class TestReadCell:
 
     def test_typed_beats_picked_beats_found(self) -> None:
         field, text = self._field(), "Total $1.00 or $2.00"
-        assert read_cell(field, "a.pdf", text)["status"] == "found"
+        assert read_cell(field, Doc("a.pdf", text))["status"] == "found"
         add_example(field, "a.pdf", "$2.00", 15)
-        picked = read_cell(field, "a.pdf", text)
+        picked = read_cell(field, Doc("a.pdf", text))
         assert (picked["value"], picked["status"], picked["start"]) == ("$2.00", "picked", 15)
         field["manual_values"]["a.pdf"] = "$3.00"
-        typed = read_cell(field, "a.pdf", text)
+        typed = read_cell(field, Doc("a.pdf", text))
         assert (typed["value"], typed["status"], typed["start"]) == ("$3.00", "typed", None)
 
     def test_typed_blank_means_there_is_none(self) -> None:
         field = self._field()
         field["manual_values"]["a.pdf"] = ""
-        assert read_cell(field, "a.pdf", "Total $1.00")["value"] == ""
+        assert read_cell(field, Doc("a.pdf", "Total $1.00"))["value"] == ""
 
     def test_position_covers_the_value(self) -> None:
-        cell = read_cell(self._field(), "a.pdf", "x Total $1.00")
+        cell = read_cell(self._field(), Doc("a.pdf", "x Total $1.00"))
         assert "x Total $1.00"[cell["start"] : cell["end"]] == "$1.00"
 
     def test_several_candidates_are_flagged(self) -> None:
-        cell = read_cell(self._field(), "a.pdf", "Total $1.00\nTotal $2.00")
+        cell = read_cell(self._field(), Doc("a.pdf", "Total $1.00\nTotal $2.00"))
         assert cell["value"] == "$1.00"
         assert cell["choices"] == ["$1.00", "$2.00"]
         assert cell["unsure"]
@@ -153,9 +156,9 @@ class TestReadCell:
     def test_a_fallback_is_flagged(self) -> None:
         field = self._field()
         field["regex_patterns"].append({"type": "top", "pattern": r"^(\$\S+)"})
-        assert read_cell(field, "a.pdf", "$4.00")["unsure"]
+        assert read_cell(field, Doc("a.pdf", "$4.00"))["unsure"]
 
     def test_wide_gaps_inside_a_value_are_closed(self) -> None:
         field = new_field("Due", "date")
         field["regex_patterns"] = [{"type": "label", "pattern": r"Due (.+)"}]
-        assert read_cell(field, "a.pdf", "Due April    5,  2026")["value"] == "April 5, 2026"
+        assert read_cell(field, Doc("a.pdf", "Due April    5,  2026"))["value"] == "April 5, 2026"

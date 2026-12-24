@@ -9,14 +9,16 @@ work.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, NamedTuple
+from functools import lru_cache
+from typing import NamedTuple
 
 import regex as re
 
 from core.errors import PatternError
 from core.values import detect_type, kinds_for, value_pattern
 
-FLAGS = re.IGNORECASE | re.MULTILINE
+# A plain number: combining the module's own flag objects is slow
+FLAGS = int(re.IGNORECASE | re.MULTILINE)
 TIME_LIMIT = 1.0  # seconds a pattern may spend on one document
 MAX_MATCHES = 50
 SAMPLE = 40  # documents to try candidates on
@@ -58,6 +60,12 @@ def check_pattern(pattern: object) -> str:
     return pattern
 
 
+@lru_cache(maxsize=4096)
+def compiled(pattern: str) -> re.Pattern[str]:
+    """A pattern ready to run. Kept, as the same ones run on every document."""
+    return re.compile(pattern, FLAGS)
+
+
 def find_all(pattern: str, text: str) -> list[Match]:
     """Every value a pattern finds, in reading order.
 
@@ -66,7 +74,7 @@ def find_all(pattern: str, text: str) -> list[Match]:
     """
     found = []
     try:
-        for m in re.finditer(pattern, text, FLAGS, timeout=TIME_LIMIT):
+        for m in compiled(pattern).finditer(text, timeout=TIME_LIMIT):
             group = 1 if m.re.groups and m.group(1) is not None else 0
             value = m.group(group)
             start = m.start(group) + len(value) - len(value.lstrip())
@@ -96,7 +104,7 @@ def locate(example: Example, text: str) -> int | None:
 GAP = r"[\s:#.~|_\-–—]*"
 
 
-def _words(text: str) -> str:
+def words_pattern(text: str) -> str:
     """Some words as a pattern that forgives spacing and changing digits."""
     return r"\s+".join(re.sub(r"\d+", r"\\d+", re.escape(w)) for w in text.split())
 
@@ -178,7 +186,7 @@ def _candidates(text: str, start: int, value: str, value_type: str) -> list[tupl
         for n in dict.fromkeys((len(words), 3, 2, 1)):
             if n <= len(words):
                 for kind in kinds:
-                    phrase = _words(" ".join(words[-n:]))
+                    phrase = words_pattern(" ".join(words[-n:]))
                     # Shortened, "Statement Date" would also match any other date
                     name = "label" if n == len(words) else "part"
                     out.append((name, rf"(?<!\w){phrase}{GAP}{value_pattern(kind)}"))
@@ -188,7 +196,7 @@ def _candidates(text: str, start: int, value: str, value_type: str) -> list[tupl
     if row and " ".join(row[1].split()) != label:
         nth = len(re.findall(r"\s{2,}", place.before[row.end(1) :].rstrip() + "  "))
         for kind in kinds:
-            name = _words(row[1])
+            name = words_pattern(row[1])
             if not place.after.strip():
                 out.append(("row", rf"^\s*{name}\b[^\n]*?[^\S\n]{value_pattern(kind)}[^\S\n]*$"))
             skip = rf":?(?:[^\S\n]{{2,}}\S+(?: \S+)*){{{max(nth - 1, 0)}}}"
@@ -207,7 +215,7 @@ def _candidates(text: str, start: int, value: str, value_type: str) -> list[tupl
             lines = r"[^\n]*\n" + (rf"(?:[^\n]*\n){{0,{up}}}?" if up > 1 else "")
             for kind in kinds:
                 across = rf"[^\n]{{{low},{len(place.before) + 10}}}?"
-                out.append(("label" if alone else "heading", rf"(?<!\w){_words(name)}{lines}{across}{value_pattern(kind)}"))
+                out.append(("label" if alone else "heading", rf"(?<!\w){words_pattern(name)}{lines}{across}{value_pattern(kind)}"))
 
     # No label at all: the look of the value, if it is distinctive enough
     if re.search(r"\d", value) and value_type == "text" and re.search(r"[^\W\d_]|[-/]", value):
@@ -277,7 +285,7 @@ def learn(
         wrong = right < len(placed)
         if chosen and (not found - covered or wrong):
             # A later example that the first pattern misses still earns its own
-            missed = [e for e, text, _ in placed if not _hits(chosen, e, text)]
+            missed = [e for e, text, _ in placed if not hits(chosen, e, text)]
             if not any((m := _first(pattern, texts[e.file])) and m.value == e.value for e in missed):
                 continue
         chosen.append({"type": "label" if name == "part" else name, "pattern": pattern})
@@ -294,7 +302,8 @@ def _all(pattern: str, text: str) -> list[Match]:
         return []
 
 
-def _hits(patterns: list[dict[str, str]], example: Example, text: str) -> bool:
+def hits(patterns: list[dict[str, str]], example: Example, text: str) -> bool:
+    """Whether the first pattern that finds anything finds the example."""
     for p in patterns:
         if m := _first(p["pattern"], text):
             return m.value == example.value
@@ -333,13 +342,3 @@ def label_for(example: Example, text: str) -> str:
     if not re.search(r"[^\W\d_]{2}", label):
         return ""
     return label.title() if label.isupper() or label.islower() else label
-
-
-def merge(field: dict[str, Any], texts: Mapping[str, str]) -> None:
-    """Learn a field's patterns again from its examples, keeping hand-written ones."""
-    examples = [Example(e["file"], e["value"], e.get("position")) for e in field["examples"]]
-    kind, learned = learn(examples, texts, field.get("value_type"))
-    kept = [p for p in field["regex_patterns"] if p["type"] == "custom"]
-    if learned or not field["regex_patterns"]:
-        field["regex_patterns"] = kept + learned
-    field["value_type"] = kind
