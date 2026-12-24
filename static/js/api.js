@@ -1,149 +1,59 @@
-/**
- * API Client
- * Handles all HTTP requests to the backend
- */
+/** Talking to the server on this computer. */
 
-const api = {
-  // Projects
-  async getProjects() {
-    const response = await fetch('/api/projects');
-    return await response.json();
-  },
-
-  async createProject(name) {
-    const response = await fetch('/api/projects', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name })
-    });
-    return await response.json();
-  },
-
-  async getProject(id) {
-    const response = await fetch(`/api/projects/${id}`);
-    return await response.json();
-  },
-
-  async deleteProject(id) {
-    const response = await fetch(`/api/projects/${id}`, {
-      method: 'DELETE'
-    });
-    return await response.json();
-  },
-
-  async renameProject(id, newName) {
-    const response = await fetch(`/api/projects/${id}/rename`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: newName })
-    });
-    return await response.json();
-  },
-
-  // Files
-  async uploadFiles(projectId, files) {
-    const formData = new FormData();
-    for (const file of files) {
-      formData.append('files', file);
-    }
-    
-    const response = await fetch(`/api/projects/${projectId}/files`, {
-      method: 'POST',
-      body: formData
-    });
-    
-    if (!response.ok) {
-      const error = await response.json();
-      throw new Error(error.error || `Upload failed with status ${response.status}`);
-    }
-    
-    return await response.json();
-  },
-
-  async getFileText(projectId, filename) {
-    const response = await fetch(`/api/projects/${projectId}/files/${encodeURIComponent(filename)}/text`);
-    return await response.json();
-  },
-
-  // Schema
-  async getSuggestions(projectId) {
-    const response = await fetch(`/api/projects/${projectId}/suggestions`);
-    return await response.json();
-  },
-
-  async saveSchema(projectId, schema) {
-    const response = await fetch(`/api/projects/${projectId}/schema`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ schema })
-    });
-    return await response.json();
-  },
-
-  async generateRegex(projectId, highlightedValue, contextLines) {
-    const response = await fetch(`/api/projects/${projectId}/schema/generate-regex`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ 
-        highlighted_value: highlightedValue,
-        context_lines: contextLines
-      })
-    });
-    return await response.json();
-  },
-
-  // Extraction
-  async runExtraction(projectId) {
-    const response = await fetch(`/api/projects/${projectId}/extract`, {
-      method: 'POST'
-    });
-    return await response.json();
-  },
-
-  // Results
-  async getResults(projectId) {
-    const response = await fetch(`/api/projects/${projectId}/results`);
-    return await response.json();
-  },
-
-  async saveOverride(projectId, filename, fieldId, overrideValue) {
-    const response = await fetch(`/api/projects/${projectId}/results/${encodeURIComponent(filename)}/${fieldId}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ override_value: overrideValue })
-    });
-    return await response.json();
-  },
-
-  async clearOverride(projectId, filename, fieldId) {
-    const response = await fetch(`/api/projects/${projectId}/results/${encodeURIComponent(filename)}/${fieldId}`, {
-      method: 'DELETE'
-    });
-    return await response.json();
-  },
-
-  // Regex Preview
-  async previewRegex(regex, text) {
-    const response = await fetch('/api/regex-preview', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ regex, text })
-    });
-    return await response.json();
-  },
-
-  // AI Schema Export/Import
-  async exportForAI(projectId) {
-    const response = await fetch(`/api/projects/${projectId}/export-for-ai`);
-    return await response.json();
-  },
-
-  async importAISchema(projectId, schema, merge = false) {
-    const response = await fetch(`/api/projects/${projectId}/import-ai-schema`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ schema, merge })
-    });
-    return await response.json();
+async function call(method, path, body) {
+  const options = { method, headers: { 'X-NikkoParse': '1' } };
+  if (body instanceof FormData) options.body = body;
+  else if (body !== undefined) {
+    options.headers['Content-Type'] = 'application/json';
+    options.body = JSON.stringify(body);
   }
+  let response;
+  try {
+    response = await fetch(`/api${path}`, options);
+  } catch {
+    throw new Error('nikkoParse is not running. Start it again from the terminal, then reload.');
+  }
+  const type = response.headers.get('Content-Type') || '';
+  const data = type.includes('json') ? await response.json() : await response.text();
+  if (!response.ok) throw new Error(data.error || 'Something went wrong.');
+  return data;
+}
+
+const enc = encodeURIComponent;
+const project = (id) => `/projects/${enc(id)}`;
+const cell = (id, field, file) => `${project(id)}/results/${enc(field)}/${enc(file)}`;
+
+export const api = {
+  status: () => call('GET', '/status'),
+  projects: () => call('GET', '/projects'),
+  createProject: (name) => call('POST', '/projects', { name }),
+  createSample: () => call('POST', '/projects/sample', {}),
+  project: (id) => call('GET', project(id)),
+  renameProject: (id, name) => call('PATCH', project(id), { name }),
+  deleteProject: (id) => call('DELETE', project(id)),
+
+  addFile(id, file, password) {
+    const form = new FormData();
+    form.append('files', file);
+    if (password) form.append('password', password);
+    return call('POST', `${project(id)}/files`, form).then(([result]) => result);
+  },
+  removeFile: (id, file) => call('DELETE', `${project(id)}/files/${enc(file)}`),
+  fileText: (id, file) => call('GET', `${project(id)}/files/${enc(file)}/text`).then((d) => d.text),
+
+  results: (id) => call('GET', `${project(id)}/results`),
+  setValue: (id, field, file, value) => call('PUT', cell(id, field, file), { value }),
+  clearValue: (id, field, file) => call('DELETE', cell(id, field, file)),
+  exportUrl: (id, format, tidy) => `/api${project(id)}/export?format=${format}&tidy=${tidy ? 1 : 0}`,
+  exportText: (id, format, tidy) => call('GET', `${project(id)}/export?format=${format}&tidy=${tidy ? 1 : 0}`),
+
+  suggestions: (id) => call('GET', `${project(id)}/suggestions`),
+  acceptFields: (id, fields, index) => call('POST', `${project(id)}/fields/accept`, { fields, index }),
+  previewField: (id, pick) => call('POST', `${project(id)}/fields/preview`, pick),
+  pickValue: (id, pick) => call('POST', `${project(id)}/fields`, pick),
+  updateField: (id, field, change) => call('PATCH', `${project(id)}/fields/${enc(field)}`, change),
+  deleteField: (id, field) => call('DELETE', `${project(id)}/fields/${enc(field)}`),
+  tryPatterns: (id, patterns) => call('POST', `${project(id)}/patterns/try`, { regex_patterns: patterns }),
+  aiPrompt: (id) => call('GET', `${project(id)}/ai-prompt`).then((d) => d.prompt),
+  aiReply: (id, reply) => call('POST', `${project(id)}/ai-reply`, { reply }),
 };

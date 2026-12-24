@@ -15,10 +15,6 @@ build/
 .ruff_cache/
 *.log
 
-# Tests
-tests/
-test_*.py
-
 # Node.js
 node_modules/
 package-lock.json
@@ -37,20 +33,6 @@ npm-debug.log*
 *.swo
 *~
 
-# Test files and data
-payslips/
-con_ed_bills/
-con_ed_bills_output/
-test_401k_pattern.py
-test_ai_workflow.py
-watch_ai_prompt_tests.py
-generate_additional_fields.py
-additional_fields.json
-
-# Documentation archives
-archive_docs/
-PACKAGING.md
-
 # Temporary files
 staging/
 *.tmp
@@ -62,7 +44,9 @@ eng.traineddata
 
 # User data (should be in ~/Documents/NikkoParse_Data/)
 projects/
+# PDFs are kept out on purpose: only the made-up samples belong here
 *.pdf
+!samples/*.pdf
 *.json.extracted
 raw/
 extracted/

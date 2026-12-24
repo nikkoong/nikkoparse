@@ -1,187 +1,156 @@
-"""
-Suggester Module
-Implements field suggestion scoring algorithm
-"""
+"""Suggesting fields: labelled values that the project's documents share."""
 
-import json
-import random
-import re
-from pathlib import Path
-from typing import List, Dict, Optional
+from __future__ import annotations
 
-from core.field_dictionary import get_dictionary
-from core.storage import get_project, get_project_dir
+from collections import Counter
+from collections.abc import Mapping
+from typing import Any
 
+import regex as re
 
-def get_suggestions(project_id: str, max_suggestions: int = 10) -> List[Dict]:
-    """
-    Generate field suggestions based on document content
+from core.fields import new_field
+from core.known_fields import KNOWN_FIELDS
+from core.patterns import GAP, Example, find_all, is_record, learn
+from core.values import detect_type, value_pattern
 
-    Args:
-        project_id: Project ID (slug)
-        max_suggestions: Maximum number of suggestions to return (default: 10)
+SAMPLE = 12
+LIMIT = 24
 
-    Returns:
-        List of suggested fields with sample values and match counts
-    """
-    # Load project
-    project = get_project(project_id)
-    if not project:
-        return []
+Spots = dict[tuple[str, int], str]
 
-    # Get successfully parsed files
-    parsed_files = [
-        f
-        for f in project.get("files", [])
-        if f.get("parsed") and not f.get("parse_failed")
-    ]
-
-    if not parsed_files:
-        return []
-
-    # Sample up to 5 random documents
-    sample_size = min(5, len(parsed_files))
-    sampled_files = random.sample(parsed_files, sample_size)
-
-    # Load parsed text from sampled documents
-    project_dir = get_project_dir(project_id)
-    raw_dir = project_dir / "raw"
-
-    sampled_docs = []
-    for file_info in sampled_files:
-        filename = file_info["filename"]
-        base_name = filename.rsplit(".", 1)[0]
-        liteparse_file = raw_dir / f"{base_name}.json"
-
-        if liteparse_file.exists():
-            try:
-                with open(liteparse_file, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                    # Extract text from LiteParse JSON structure
-                    text = _extract_text_from_liteparse(data)
-                    if text:
-                        sampled_docs.append({"filename": filename, "text": text})
-            except (json.JSONDecodeError, IOError):
-                continue
-
-    if not sampled_docs:
-        return []
-
-    # Score all dictionary entries
-    dictionary = get_dictionary()
-    scored_entries = []
-
-    for entry in dictionary:
-        score = 0
-
-        # Check each sampled document
-        for doc in sampled_docs:
-            text_lower = doc["text"].lower()
-
-            # Check if any keyword appears in the text
-            for keyword in entry["keywords"]:
-                if keyword.lower() in text_lower:
-                    score += 1
-                    break  # Count at most 1 per document
-
-        if score > 0:
-            scored_entries.append({"entry": entry, "score": score})
-
-    # Sort by score descending
-    scored_entries.sort(key=lambda x: x["score"], reverse=True)
-
-    # Take top N
-    top_entries = scored_entries[:max_suggestions]
-
-    # For each suggested field, find sample value and context
-    suggestions = []
-    for item in top_entries:
-        entry = item["entry"]
-        score = item["score"]
-
-        # Try to find a sample value by running the regex
-        sample_value = None
-        sample_context = None
-
-        try:
-            regex_pattern = entry["suggested_regex"]
-
-            for doc in sampled_docs:
-                match = re.search(regex_pattern, doc["text"], re.IGNORECASE)
-                if match:
-                    # Get the captured value
-                    sample_value = match.group(1) if match.lastindex else match.group(0)
-
-                    # Get context (±50 chars around the match)
-                    start = max(0, match.start() - 50)
-                    end = min(len(doc["text"]), match.end() + 50)
-                    sample_context = doc["text"][start:end].strip()
-                    break
-        except re.error:
-            # Invalid regex, skip
-            pass
-
-        suggestions.append(
-            {
-                "field_id": entry["field_id"],
-                "label": entry["label"],
-                "suggested_regex": entry["suggested_regex"],
-                "sample_value": sample_value,
-                "sample_context": sample_context,
-                "match_count": score,
-                "suggested": True,
-                "confirmed": False,
-            }
-        )
-
-    return suggestions
+_SEGMENT = re.compile(r"[^\s](?:[^\n]*?\S)??(?=[^\S\n]{2,}|[^\S\n]*$)", re.MULTILINE)
+_LABEL = re.compile(r"(?=.*[^\W\d_]{2})[^\W\d_][\w &/'’().,#%-]{1,44}")
 
 
-def _extract_text_from_liteparse(data: dict) -> str:
-    """
-    Extract text content from LiteParse JSON output
+def _pairs(text: str) -> list[tuple[str, str, int]]:
+    """Every "Label: value" and "Label    value" in a text, with the value's position."""
+    pairs = []
+    lines = text.split("\n")
+    start = 0
+    for n, line in enumerate(lines):
+        parts = [(m.group(), start + m.start()) for m in _SEGMENT.finditer(line)]
+        above = lines[n - 1] if n else ""
+        below = lines[n + 1] if n + 1 < len(lines) else ""
+        if is_record(above, line, below):
+            headings = [(m.group(), m.start(), m.end()) for m in _SEGMENT.finditer(above)]
+            for value, at in parts:
+                left, right = at - start, at - start + len(value)
+                over = [name for name, a, b in headings if a < right and b > left]
+                if len(over) == 1:
+                    pairs.append((over[0], value, at))
+            start += len(line) + 1
+            continue
+        start += len(line) + 1
+        for i, (part, at) in enumerate(parts):
+            head, colon, tail = part.partition(":")
+            if colon and tail.strip() and not re.match(r"//|\d\d\b", tail):
+                offset = len(head) + 1 + len(tail) - len(tail.lstrip())
+                pairs.append((head.strip(), tail.strip(), at + offset))
+            elif i + 1 < len(parts):
+                value, where = parts[i + 1]
+                # Without a colon, only something that looks like data counts
+                if colon or detect_type(value) != "text" or re.fullmatch(r"(?=\S*\d)[\w/#*-]{4,}", value):
+                    pairs.append((part.rstrip(" :.#"), value, where))
+    return [(label, value, at) for label, value, at in pairs if _LABEL.fullmatch(label) and len(value) <= 80]
+
+
+def _known(label: str) -> int | None:
+    """Where a label stands in the list of known fields, most useful first."""
+    text = " ".join(re.sub(r"[^\w#&/ -]", " ", label.lower()).split())
+    for rank, known in enumerate(KNOWN_FIELDS):
+        if text in known.wordings or text == known.label.lower():
+            return rank
+    return None
+
+
+def suggest(fields: list[dict[str, Any]], texts: Mapping[str, str]) -> list[dict[str, Any]]:
+    """Fields the user could add with one click.
 
     Args:
-        data: Parsed LiteParse JSON data
+        fields: The project's fields, so they are not suggested again.
+        texts: The project's documents.
 
     Returns:
-        Extracted text string
+        New fields, most useful first. Each has ``found`` (documents it finds a
+        value in), ``of`` (documents tried) and ``samples``.
     """
-    # LiteParse JSON structure varies, but typically has a 'text' field
-    # or 'pages' array with text content
+    sample = dict(list(texts.items())[:SAMPLE])
+    if not sample:
+        return []
 
-    if isinstance(data, dict):
-        # Try direct text field
-        if "text" in data:
-            return str(data["text"])
+    seen: dict[str, list[Example]] = {}
+    names: dict[str, Counter[str]] = {}
+    for name, text in sample.items():
+        here = set()
+        for label, value, at in _pairs(text):
+            key = re.sub(r"\W+", " ", label.lower()).strip()
+            if key in here:
+                continue  # a label that repeats on a page means different things
+            here.add(key)
+            seen.setdefault(key, []).append(Example(name, value, at))
+            names.setdefault(key, Counter())[label] += 1
 
-        # Try pages array
-        if "pages" in data and isinstance(data["pages"], list):
-            texts = []
-            for page in data["pages"]:
-                if isinstance(page, dict) and "text" in page:
-                    texts.append(str(page["text"]))
-            return "\n".join(texts)
+    taken = [_where(f["regex_patterns"], sample) for f in fields]
+    taken += [_picked(f["examples"]) for f in fields]
+    labels = {f["label"].lower() for f in fields}
+    enough = max(1, len(sample) // 2)
+    out: list[tuple[tuple[float, ...], dict[str, Any]]] = []
 
-        # Try items/elements array
-        if "items" in data and isinstance(data["items"], list):
-            texts = []
-            for item in data["items"]:
-                if isinstance(item, dict) and "text" in item:
-                    texts.append(str(item["text"]))
-            return " ".join(texts)
+    def offer(label: str, kind: str, patterns: list[dict[str, str]], known: int | None) -> None:
+        where = _where(patterns, sample)
+        found = [" ".join(v.split()) for v in where.values()]
+        if len(found) < enough or label.lower() in labels or any(_same(where, t) for t in taken):
+            return
+        taken.append(where)
+        labels.add(label.lower())
+        field = {**new_field(label, kind), "regex_patterns": patterns}
+        field["found"], field["of"] = len(found), len(sample)
+        field["samples"] = list(dict.fromkeys(found))[:3]
+        steady = len(field["samples"]) > 1 or len(sample) == 1
+        out.append(((known is None, -len(found), not steady, known or 0), field))
 
-        # Fallback: try to extract any text-like fields
-        text_parts = []
-        for key, value in data.items():
-            if key in ["text", "content", "body", "markdown"]:
-                text_parts.append(str(value))
+    for key, examples in seen.items():
+        if len(examples) < enough:
+            continue
+        # The odd one out should not decide how a value is matched
+        kinds = Counter(detect_type(e.value) for e in examples)
+        kind = kinds.most_common(1)[0][0]
+        usable = [e for e in examples if detect_type(e.value) == kind]
+        kind, patterns = learn(usable[:4], sample, kind)
+        if patterns:
+            label = names[key].most_common(1)[0][0]
+            known = _known(label)
+            offer(label, kind, patterns[:1], known)
 
-        if text_parts:
-            return "\n".join(text_parts)
+    # Wordings from the list that run straight into their value: "Total due $5"
+    for rank, entry in enumerate(KNOWN_FIELDS):
+        forms = ["code"] if entry.value_type == "text" else [entry.value_type]
+        if entry.value_type == "text" and re.search(r"name|address|company|landlord|tenant", entry.label.lower()):
+            continue  # too free-form to guess at without a colon or a column
+        words = "|".join(re.escape(w).replace(r"\ ", r"\s+") for w in entry.wordings)
+        for form in forms:
+            pattern = rf"(?<!\w)(?:{words}){GAP}{value_pattern(form)}"
+            offer(entry.label, entry.value_type, [{"type": "label", "pattern": pattern}], rank)
 
-    # If data is a string, return it
-    if isinstance(data, str):
-        return data
+    out.sort(key=lambda item: item[0])
+    return [field for _, field in out[:LIMIT]]
 
-    return ""
+
+def _same(a: Spots, b: Spots) -> bool:
+    """Whether two fields land on the same places often enough to be one field."""
+    return 2 * len(a.keys() & b.keys()) >= min(len(a), len(b)) > 0
+
+
+def _where(patterns: list[dict[str, str]], texts: Mapping[str, str]) -> Spots:
+    """Where patterns land: the value at each filename and position."""
+    spots = {}
+    for name, text in texts.items():
+        for p in patterns:
+            if found := find_all(p["pattern"], text):
+                spots[name, found[0].start] = found[0].value
+                break
+    return spots
+
+
+def _picked(examples: list[dict[str, Any]]) -> Spots:
+    return {(e["file"], e.get("position") or 0): e["value"] for e in examples}

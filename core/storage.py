@@ -1,236 +1,182 @@
+"""Projects on disk.
+
+Each project is a folder under ``projects/`` in the data directory:
+
+    project.json     name, files and fields
+    raw/<name>.json  what LiteParse read from each PDF
+
+The PDFs themselves are not kept.
 """
-Core Storage Module
-Handles all file system operations for projects and data
-"""
+
+from __future__ import annotations
 
 import json
+import logging
 import os
+import re
 import shutil
-from datetime import datetime
+import tempfile
+import threading
+import unicodedata
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any
 
-# Constants
-BASE_DIR = Path.home() / "Documents" / "NikkoParse_Data"
-PROJECTS_FILE = BASE_DIR / "projects.json"
+from core.errors import NikkoParseError, NotFoundError, UnreadableDataError
+from core.migrate import migrate_project
+
+logger = logging.getLogger(__name__)
+
+Project = dict[str, Any]
+
+_lock = threading.RLock()
+_PROJECT_ID = re.compile(r"[\w-]{1,120}")
 
 
-def _ensure_base_dir():
-    """Ensure the base directory exists"""
-    BASE_DIR.mkdir(parents=True, exist_ok=True)
-    if not PROJECTS_FILE.exists():
-        _save_json(PROJECTS_FILE, [])
+def data_dir() -> Path:
+    """Where everything is kept. Set NIKKOPARSE_DATA to move it."""
+    override = os.environ.get("NIKKOPARSE_DATA")
+    return Path(override).expanduser() if override else Path.home() / "Documents" / "NikkoParse_Data"
 
 
-def _load_json(file_path: Path) -> any:
-    """Load JSON from file"""
+def now() -> str:
+    """The current time in UTC, as text."""
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def read_json(path: Path) -> Any:
+    """Read a JSON file.
+
+    Raises:
+        UnreadableDataError: The file is damaged. Callers must not treat this as
+            empty, or the next save would replace whatever could be rescued.
+    """
     try:
-        with open(file_path, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except FileNotFoundError:
-        return None
-    except json.JSONDecodeError:
-        return None
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise UnreadableDataError(f"{path} could not be read. Nothing has been changed.") from e
 
 
-def _save_json(file_path: Path, data: any):
-    """Save JSON to file"""
-    file_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(file_path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
+def write_json(path: Path, data: Any) -> None:
+    """Write a JSON file whole or not at all."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp, path)
+    except BaseException:
+        Path(temp).unlink(missing_ok=True)
+        raise
 
 
-def _slugify(text: str) -> str:
-    """Convert text to URL-safe slug"""
-    # Convert to lowercase and replace spaces with hyphens
-    slug = text.lower().strip()
-    slug = slug.replace(" ", "-")
-    # Remove any characters that aren't alphanumeric, hyphens, or underscores
-    slug = "".join(c for c in slug if c.isalnum() or c in "-_")
-    return slug
+def project_dir(project_id: str) -> Path:
+    """The folder of an existing project.
 
-
-def get_projects_list() -> List[Dict]:
-    """Get list of all projects"""
-    _ensure_base_dir()
-    projects = _load_json(PROJECTS_FILE)
-    return projects if projects is not None else []
-
-
-def save_projects_list(projects: List[Dict]):
-    """Save projects list"""
-    _ensure_base_dir()
-    _save_json(PROJECTS_FILE, projects)
-
-
-def create_project(name: str) -> Dict:
+    Raises:
+        NotFoundError: There is no such project, or the id is not a plain name.
     """
-    Create a new project
+    if not _PROJECT_ID.fullmatch(project_id):
+        raise NotFoundError("That project does not exist.")
+    path = data_dir() / "projects" / project_id
+    if not (path / "project.json").is_file():
+        raise NotFoundError("That project does not exist.")
+    return path
 
-    Args:
-        name: Project name
 
-    Returns:
-        Project dictionary with id, name, created_at, doc_count
-    """
-    _ensure_base_dir()
+def list_projects() -> list[Project]:
+    """Every project, newest first, with its document and field counts."""
+    root = data_dir() / "projects"
+    projects = []
+    for path in root.glob("*/project.json"):
+        project_id = path.parent.name
+        try:
+            project = load_project(project_id)
+        except NikkoParseError:
+            logger.exception("Project %s cannot be read", project_id)
+            projects.append({"id": project_id, "name": project_id, "created_at": "", "unreadable": True})
+            continue
+        projects.append(
+            {
+                "id": project_id,
+                "name": project["name"],
+                "created_at": project["created_at"],
+                "doc_count": sum(1 for f in project["files"] if f["parsed"]),
+                "field_count": len(project["schema"]),
+            }
+        )
+    return sorted(projects, key=lambda p: p["created_at"], reverse=True)
 
-    # Generate slug
-    base_slug = _slugify(name)
-    slug = base_slug
-    counter = 2
 
-    # Handle collisions
-    projects = get_projects_list()
-    existing_ids = {p["id"] for p in projects}
-
-    while slug in existing_ids:
-        slug = f"{base_slug}-{counter}"
-        counter += 1
-
-    # Create project structure
-    project_dir = BASE_DIR / "projects" / slug
-    project_dir.mkdir(parents=True, exist_ok=True)
-    (project_dir / "raw").mkdir(exist_ok=True)
-    (project_dir / "extracted").mkdir(exist_ok=True)
-
-    # Create project metadata
-    now = datetime.utcnow().isoformat() + "Z"
-    project = {
-        "id": slug,
-        "name": name,
-        "created_at": now,
-        "last_extracted": None,
-        "files": [],
-        "schema": [],
-    }
-
-    # Save project.json
-    project_json_path = project_dir / "project.json"
-    _save_json(project_json_path, project)
-
-    # Add to projects list
-    registry_entry = {"id": slug, "name": name, "created_at": now, "doc_count": 0}
-    projects.append(registry_entry)
-    save_projects_list(projects)
-
+def create_project(name: str) -> Project:
+    """Make an empty project with an id based on its name."""
+    name = clean_name(name)
+    ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
+    base = re.sub(r"[^a-z0-9]+", "-", ascii_name.lower()).strip("-")[:60] or "project"
+    with _lock:
+        root = data_dir() / "projects"
+        project_id, n = base, 2
+        while (root / project_id).exists():
+            project_id, n = f"{base}-{n}", n + 1
+        project: Project = {
+            "version": 2,
+            "id": project_id,
+            "name": name,
+            "created_at": now(),
+            "files": [],
+            "schema": [],
+        }
+        (root / project_id / "raw").mkdir(parents=True)
+        write_json(root / project_id / "project.json", project)
     return project
 
 
-def get_project(project_id: str) -> Optional[Dict]:
+def clean_name(name: object) -> str:
+    """Trim a name typed by the user.
+
+    Raises:
+        NikkoParseError: Nothing is left.
     """
-    Get project details
+    text = " ".join(name.split()) if isinstance(name, str) else ""
+    if not text:
+        raise NikkoParseError("Please give it a name.")
+    return text[:120]
 
-    Args:
-        project_id: Project ID (slug)
 
-    Returns:
-        Project dictionary or None if not found
+def load_project(project_id: str) -> Project:
+    """Read a project, bringing one saved by an older version up to date."""
+    with _lock:
+        folder = project_dir(project_id)
+        project = read_json(folder / "project.json")
+        if not isinstance(project, dict):
+            raise UnreadableDataError(f"{folder / 'project.json'} is not a project.")
+        if project.get("version") != 2:
+            backup = folder / "project.v1.json"
+            if not backup.exists():
+                shutil.copy2(folder / "project.json", backup)
+            project = migrate_project(project, folder)
+            write_json(folder / "project.json", project)
+        return project
+
+
+@contextmanager
+def editing(project_id: str) -> Iterator[Project]:
+    """Load a project, let the caller change it, and save it.
+
+    Nothing else can change a project meanwhile. If the block raises, nothing is
+    saved.
     """
-    project_dir = BASE_DIR / "projects" / project_id
-    project_json_path = project_dir / "project.json"
-
-    if not project_json_path.exists():
-        return None
-
-    return _load_json(project_json_path)
+    with _lock:
+        project = load_project(project_id)
+        yield project
+        write_json(project_dir(project_id) / "project.json", project)
 
 
-def save_project(project_id: str, data: Dict):
-    """
-    Save project data
-
-    Args:
-        project_id: Project ID (slug)
-        data: Project data dictionary
-    """
-    project_dir = BASE_DIR / "projects" / project_id
-    project_json_path = project_dir / "project.json"
-    _save_json(project_json_path, data)
-
-    # Update doc_count in registry
-    projects = get_projects_list()
-    for project in projects:
-        if project["id"] == project_id:
-            project["doc_count"] = len(data.get("files", []))
-            break
-    save_projects_list(projects)
-
-
-def delete_project(project_id: str) -> bool:
-    """
-    Delete a project and all its files
-
-    Args:
-        project_id: Project ID (slug)
-
-    Returns:
-        True if deleted, False if not found
-    """
-    # Remove from projects list
-    projects = get_projects_list()
-    projects = [p for p in projects if p["id"] != project_id]
-    save_projects_list(projects)
-
-    # Delete project directory
-    project_dir = BASE_DIR / "projects" / project_id
-    if project_dir.exists():
-        shutil.rmtree(project_dir)
-        return True
-
-    return False
-
-
-def rename_project(project_id: str, new_name: str) -> bool:
-    """
-    Rename a project (updates name but keeps same ID)
-
-    Args:
-        project_id: Project ID (slug)
-        new_name: New project name
-
-    Returns:
-        True if renamed, False if project not found
-    """
-    # Update project.json
-    project = get_project(project_id)
-    if not project:
-        return False
-
-    project["name"] = new_name
-    save_project(project_id, project)
-
-    # Update projects list registry
-    projects = get_projects_list()
-    for p in projects:
-        if p["id"] == project_id:
-            p["name"] = new_name
-            break
-    save_projects_list(projects)
-
-    return True
-
-
-def get_project_dir(project_id: str) -> Path:
-    """Get path to project directory"""
-    return BASE_DIR / "projects" / project_id
-
-
-def ensure_project_dirs(project_id: str):
-    """Ensure project subdirectories exist"""
-    project_dir = get_project_dir(project_id)
-    (project_dir / "raw").mkdir(parents=True, exist_ok=True)
-    (project_dir / "extracted").mkdir(parents=True, exist_ok=True)
-
-
-def get_raw_file_path(project_id: str, filename: str) -> Path:
-    """Get path to raw LiteParse JSON file"""
-    # LiteParse outputs with .json extension
-    base_name = filename.rsplit(".", 1)[0]  # Remove .pdf extension
-    return get_project_dir(project_id) / "raw" / f"{base_name}.json"
-
-
-def get_extracted_file_path(project_id: str, filename: str) -> Path:
-    """Get path to extracted data JSON file"""
-    base_name = filename.rsplit(".", 1)[0]  # Remove .pdf extension
-    return get_project_dir(project_id) / "extracted" / f"{base_name}.extracted.json"
+def delete_project(project_id: str) -> None:
+    """Delete a project and the text of its documents."""
+    with _lock:
+        shutil.rmtree(project_dir(project_id))

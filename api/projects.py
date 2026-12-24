@@ -1,101 +1,69 @@
-"""
-Projects API Blueprint
-Handles project CRUD operations
-"""
+"""Projects."""
 
-from flask import Blueprint, jsonify, request
-from core.storage import (
-    get_projects_list,
-    create_project,
-    get_project,
-    delete_project,
-    rename_project,
-)
+from __future__ import annotations
+
+from pathlib import Path
+
+from flask import Blueprint, Response, jsonify
+
+from api.common import body, text
+from core import documents, liteparse, storage
+from core.errors import NikkoParseError
 
 projects_bp = Blueprint("projects", __name__)
 
-
-@projects_bp.route("/projects", methods=["GET"])
-def list_projects():
-    """Get list of all projects"""
-    try:
-        projects = get_projects_list()
-        return jsonify(projects), 200
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+SAMPLES = Path(__file__).resolve().parent.parent / "samples"
 
 
-@projects_bp.route("/projects", methods=["POST"])
-def create_new_project():
-    """Create a new project"""
-    try:
-        data = request.get_json()
-
-        if not data or "name" not in data:
-            return jsonify({"error": "Project name is required"}), 400
-
-        name = data["name"].strip()
-        if not name:
-            return jsonify({"error": "Project name cannot be empty"}), 400
-
-        project = create_project(name)
-        return jsonify(project), 201
-
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+@projects_bp.get("/status")
+def get_status() -> Response:
+    """Whether LiteParse is ready, and where data is kept."""
+    folder, home = storage.data_dir(), Path.home()
+    shown = f"~/{folder.relative_to(home)}" if home in folder.parents else str(folder)
+    return jsonify({"liteparse": liteparse.version(), "data_dir": shown})
 
 
-@projects_bp.route("/projects/<project_id>", methods=["GET"])
-def get_project_details(project_id):
-    """Get project details including schema"""
-    try:
-        project = get_project(project_id)
-
-        if not project:
-            return jsonify({"error": "Project not found"}), 404
-
-        return jsonify(project), 200
-
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+@projects_bp.get("/projects")
+def list_projects() -> Response:
+    """Every project."""
+    return jsonify(storage.list_projects())
 
 
-@projects_bp.route("/projects/<project_id>", methods=["DELETE"])
-def delete_project_endpoint(project_id):
-    """Delete a project and all its files"""
-    try:
-        success = delete_project(project_id)
-
-        if not success:
-            return jsonify({"error": "Project not found"}), 404
-
-        return jsonify({"message": "Project deleted successfully"}), 200
-
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+@projects_bp.post("/projects")
+def create_project() -> tuple[Response, int]:
+    """Make a project."""
+    return jsonify(storage.create_project(text(body(), "name"))), 201
 
 
-@projects_bp.route("/projects/<project_id>/rename", methods=["PUT"])
-def rename_project_endpoint(project_id):
-    """Rename a project"""
-    try:
-        data = request.get_json()
+@projects_bp.post("/projects/sample")
+def create_sample_project() -> tuple[Response, int]:
+    """Make a project from the made-up bills in samples/."""
+    if not liteparse.command():
+        raise NikkoParseError("LiteParse is not installed. Run ./setup.sh, then start nikkoParse again.")
+    project = storage.create_project("Sample electricity bills")
+    for pdf in sorted(SAMPLES.glob("*.pdf")):
+        with pdf.open("rb") as f:
+            documents.add_document(project["id"], pdf.name, f)
+    return jsonify(storage.load_project(project["id"])), 201
 
-        if not data or "name" not in data:
-            return jsonify({"error": "New project name is required"}), 400
 
-        new_name = data["name"].strip()
-        if not new_name:
-            return jsonify({"error": "Project name cannot be empty"}), 400
+@projects_bp.get("/projects/<project_id>")
+def get_project(project_id: str) -> Response:
+    """One project with its files and fields."""
+    return jsonify(storage.load_project(project_id))
 
-        success = rename_project(project_id, new_name)
 
-        if not success:
-            return jsonify({"error": "Project not found"}), 404
+@projects_bp.patch("/projects/<project_id>")
+def rename_project(project_id: str) -> Response:
+    """Change a project's name. Its id, and so its address, stays."""
+    name = storage.clean_name(body().get("name"))
+    with storage.editing(project_id) as project:
+        project["name"] = name
+    return jsonify(project)
 
-        return jsonify(
-            {"message": "Project renamed successfully", "name": new_name}
-        ), 200
 
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+@projects_bp.delete("/projects/<project_id>")
+def delete_project(project_id: str) -> Response:
+    """Delete a project for good."""
+    storage.delete_project(project_id)
+    return jsonify({})
