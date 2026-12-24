@@ -56,3 +56,7 @@ extracted/
 .env.local
 credentials.json
 secrets.json
+
+# Benchmark: a --work folder or --json file kept inside the repository
+bench-work/
+bench*.json
