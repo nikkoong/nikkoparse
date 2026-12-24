@@ -8,6 +8,8 @@ It runs on your own computer, on macOS or Linux.
 
 ![Selecting an amount in a sample electricity bill, with the same amount found in the other two](docs/desktop.png)
 
+<img src="docs/phone.png" alt="The same in a narrow window, in dark mode" width="280">
+
 ## Run it
 
 You need [Node.js](https://nodejs.org) and [Python](https://python.org) 3.9 or later.
@@ -30,9 +32,11 @@ It opens at <http://localhost:5001>. Choose **Try it with sample bills** to look
 3. **Check.** Every value in the table opens its place in the document. A dot marks the ones that could be wrong, because several values fitted or only a second-best pattern matched. Type over a value to correct it, or select the right one so that the pattern improves.
 4. **Export** a CSV or JSON file, or copy the table. `$1,234.50` can become `1234.50`, and `January 14, 2026` can become `2026-01-14`.
 
-If a document defeats all this, you can write the regular expression yourself, or copy a question for an AI assistant and paste its answer back.
+![Eleven suggested fields for three sample bills, each with the value it found](docs/suggestions.png)
 
-<img src="docs/phone.png" width="300" alt="The same in a narrow window, in dark mode">
+![The finished table, with the export window open over it, in dark mode](docs/export.png)
+
+If a document defeats all this, you can write the regular expression yourself, or copy a question for an AI assistant and paste its answer back.
 
 ## Your data
 
