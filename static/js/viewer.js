@@ -1,7 +1,33 @@
 import { api } from './api.js';
 import { ask, attempt, button, el, icon, iconButton, plural, toast } from './dom.js';
+import { pageView } from './page.js';
 
-const texts = new Map();
+const VIEW = 'nikkoparse-view';
+const ZOOMS = {
+  Fit: { size: 100, style: 'zoom-fit' },
+  '150%': { size: 150, style: 'zoom-150' },
+  '200%': { size: 200, style: 'zoom-200' },
+};
+
+const loaded = new Map(); // what was fetched for a document
+let shown = null; // { key, pages }: the pictures on screen, kept so that redraws do not reload them
+let zoom = 'Fit';
+
+function preferredView() {
+  try {
+    return localStorage.getItem(VIEW) || 'page';
+  } catch {
+    return 'page';
+  }
+}
+
+function rememberView(view) {
+  try {
+    localStorage.setItem(VIEW, view);
+  } catch {
+    // storage is blocked: the choice lasts until the next document
+  }
+}
 
 /** Python counts characters; JavaScript counts some, such as emoji, twice. */
 function converter(text) {
@@ -11,12 +37,16 @@ function converter(text) {
   return { toJs: (i) => units[i], toPython: (i) => units.indexOf(i) };
 }
 
-/** One document: its text, with the values marked, beside the list of fields. */
+/** One document: its pages or text, with the values marked, beside the list of fields. */
 export function drawDocument(ctx) {
   const { state } = ctx;
   const filename = state.view;
-  const key = `${state.id}/${filename}/${state.project.files.find((f) => f.filename === filename)?.added_at}`;
-  const page = el('pre', { class: 'page', tabindex: '0', 'aria-label': `Text of ${filename}` });
+  const file = state.project.files.find((f) => f.filename === filename);
+  const key = `${state.id}/${filename}/${file?.added_at}/${file?.has_pdf}`;
+  // Taken before anything moves: where this document was scrolled to, if it is being redrawn
+  const before = document.querySelector(`.reader[data-doc="${CSS.escape(key)}"] .view-box`);
+  const scrolled = before && { top: before.scrollTop, left: before.scrollLeft, text: before.matches('.page') };
+
   const picker = el('div', { class: 'picker' });
   const byHand = () =>
     ask('Add a field', 'Name', { verb: 'Add', hint: 'An empty column. Type its values, or select them in the documents.' },
@@ -28,46 +58,155 @@ export function drawDocument(ctx) {
   const inspector = el('aside', { class: 'inspector', 'aria-label': 'Values in this document' },
     picker, drawFields(ctx, filename),
     el('div', { class: 'pad' }, button('Add an empty field', byHand, { class: 'link' })));
-  const row = state.rows.find((r) => r.filename === filename);
+  const paper = el('section', { class: 'paper' }, el('div', { class: 'page', role: 'status' }, 'Opening…'));
+  const reader = el('div', { class: 'reader', 'data-doc': key }, paper, inspector);
+  reader.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') picker.querySelector('.picked button')?.click();
+  });
 
-  const show = (text) => {
-    fillPage(ctx, page, text, row);
-    watchSelection(ctx, page, picker, text, filename);
-    const mark = state.field && page.querySelector(`[data-field="${CSS.escape(state.field)}"]`);
-    if (mark) requestAnimationFrame(() => mark.scrollIntoView({ block: 'center', inline: 'nearest' }));
-  };
-  if (texts.has(key)) show(texts.get(key));
+  const show = (data) => showDocument(ctx, { key, filename, file, paper, picker, ...data }, scrolled);
+  if (loaded.has(key)) show(loaded.get(key));
   else {
-    page.textContent = 'Opening…';
-    attempt(() => api.fileText(state.id, filename)).then((text) => {
-      if (text === undefined) return;
-      texts.set(key, text);
-      show(text);
+    attempt(() => Promise.all([api.fileText(state.id, filename), api.filePages(state.id, filename)])).then((got) => {
+      if (got === undefined) return;
+      const [text, info] = got;
+      loaded.set(key, { text, info });
+      if (reader.isConnected) show(loaded.get(key));
     });
   }
-  return el('div', { class: 'reader' },
-    el('section', { class: 'paper' },
-      el('p', { class: 'muted hint' }, 'Select a value to make it a field, or to correct one.'),
-      page),
-    inspector);
+  return reader;
+}
+
+/** Put the pages or the text in place, with the switch between them. */
+function showDocument(ctx, doc, scrolled) {
+  const { state } = ctx;
+  const { key, filename, file, paper, picker, text, info } = doc;
+  const view = info.has_images ? preferredView() : 'text';
+  const row = state.rows.find((r) => r.filename === filename);
+  const coarse = matchMedia('(pointer: coarse)').matches;
+  let box;
+
+  if (view === 'page') {
+    if (shown?.key !== key) {
+      const current = { key };
+      current.pages = pageView({ ...info, text, ...converter(text) }, {
+        label: filename,
+        src: (n) => api.pageUrl(state.id, filename, n),
+        onPick: (start, end) => current.onPick(start, end),
+      });
+      shown = current;
+    }
+    // The pictures outlive a redraw, but the picker they report to does not
+    shown.onPick = async (start, end) => {
+      const { toJs } = converter(text);
+      const value = text.slice(toJs(start), toJs(end)).replace(/[,;:]+$/, '');
+      await choose(ctx, picker, value, { file: filename, value, position: start }, shown.pages.clear);
+      reveal(picker, shown.pages.box.querySelector('.picked'));
+    };
+    shown.pages.clear();
+    shown.pages.outline(marksOf(ctx, row), state.field);
+    box = shown.pages.box;
+    applyZoom(box);
+  } else {
+    box = el('pre', { class: 'page view-box', tabindex: '0', 'aria-label': `Text of ${filename}` });
+    fillPage(ctx, box, text, row);
+    watchSelection(ctx, box, picker, text, filename);
+  }
+
+  const redraw = () => {
+    picker.replaceChildren();
+    showDocument(ctx, doc);
+    paper.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
+  };
+  const hint = view === 'text' ? 'Select a value to make it a field, or to correct one.'
+    : coarse ? 'Tap a value. To take several words, press and hold, then drag.'
+      : 'Click a value, or drag across several words.';
+  paper.replaceChildren(
+    el('div', { class: 'view-bar' },
+      el('p', { class: 'muted' }, hint),
+      view === 'page' && segmented('Zoom', Object.keys(ZOOMS).map((name) => [name, name]), zoom, (name) => {
+        const grown = ZOOMS[name].size / ZOOMS[zoom].size;
+        const top = box.scrollTop * grown;
+        zoom = name;
+        applyZoom(box);
+        box.scrollTop = top;
+        box.querySelector('.current')?.scrollIntoView({ block: 'center', inline: 'nearest' });
+      }),
+      info.has_images && segmented('Show', [['page', 'Page'], ['text', 'Text']], view, (name) => {
+        rememberView(name);
+        redraw();
+      })),
+    ...(info.has_images ? [] : [el('p', { class: 'muted' }, file.has_pdf
+      ? 'Where words sit on this page is not known, so only its text is shown.'
+      : state.project.keep_pdfs
+        ? 'Add this PDF again to see its page here.'
+        : 'This project does not keep PDFs, so only the text is shown.')]),
+    box);
+
+  requestAnimationFrame(() => {
+    const mark = state.field && box.querySelector(`[data-field="${CSS.escape(state.field)}"]`);
+    if (scrolled && scrolled.text === (view === 'text')) {
+      box.scrollTo(scrolled.left, scrolled.top);
+      mark?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    } else mark?.scrollIntoView({ block: 'center', inline: 'nearest' });
+  });
+}
+
+const applyZoom = (box) => {
+  for (const { style } of Object.values(ZOOMS)) box.classList.toggle(style, style === ZOOMS[zoom].style);
+};
+
+/** A row of buttons of which one is chosen. */
+function segmented(label, options, chosen, pick) {
+  const group = el('div', { class: 'segmented', role: 'group', 'aria-label': label });
+  group.append(...options.map(([value, name]) => {
+    const choice = button(name, () => {
+      for (const other of group.children) other.setAttribute('aria-pressed', String(other === choice));
+      pick(value);
+    }, { class: null, 'aria-pressed': String(value === chosen) });
+    return choice;
+  }));
+  return group;
+}
+
+/** Offer what was taken to the picker, or say why it cannot be used. */
+function choose(ctx, picker, value, pick, done) {
+  if (value.includes('\n')) picker.replaceChildren(el('p', { class: 'muted' }, 'Select a value that sits on one line.'));
+  else return drawPicker(ctx, picker, pick, done);
+  return undefined;
+}
+
+/** Where the picker lies over the page, move the chosen value out from under it. */
+function reveal(picker, node) {
+  if (!node || getComputedStyle(picker).position !== 'fixed') return;
+  const hidden = node.getBoundingClientRect().bottom + 12 - picker.getBoundingClientRect().top;
+  if (hidden > 0) scrollBy({ top: hidden });
+}
+
+/** The values found in this document that are somewhere in its text. */
+function marksOf(ctx, row) {
+  return ctx.state.fields.flatMap((field) => {
+    const cell = row?.cells[field.field_id];
+    return cell && cell.start !== null && cell.end !== null
+      ? [{ field: field.field_id, label: field.label, start: cell.start, end: cell.end }]
+      : [];
+  });
 }
 
 function fillPage(ctx, page, text, row) {
   const { toJs } = converter(text);
-  const marks = ctx.state.fields
-    .map((f) => ({ field: f, cell: row?.cells[f.field_id] }))
-    .filter(({ cell }) => cell && cell.start !== null && cell.end !== null)
+  const marks = marksOf(ctx, row)
     // The field being looked at wins if two share a value
-    .sort((a, b) => a.cell.start - b.cell.start || (b.field.field_id === ctx.state.field) - (a.field.field_id === ctx.state.field));
+    .sort((a, b) => a.start - b.start || (b.field === ctx.state.field) - (a.field === ctx.state.field));
   const parts = [];
   let at = 0;
-  for (const { field, cell } of marks) {
-    const [start, end] = [toJs(cell.start), toJs(cell.end)];
+  for (const mark of marks) {
+    const [start, end] = [toJs(mark.start), toJs(mark.end)];
     if (start < at) continue;
     parts.push(text.slice(at, start));
     parts.push(el('mark', {
-      'data-field': field.field_id, title: field.label,
-      class: field.field_id === ctx.state.field ? 'current' : null,
+      'data-field': mark.field, title: mark.label,
+      class: mark.field === ctx.state.field ? 'current' : null,
     }, text.slice(start, end)));
     at = end;
   }
@@ -114,8 +253,11 @@ function drawFields(ctx, filename) {
 
 function highlight(ctx, fieldId, scroll = false) {
   ctx.state.field = fieldId;
-  document.querySelectorAll('.page mark').forEach((m) => m.classList.toggle('current', m.dataset.field === fieldId));
-  const mark = document.querySelector('.page mark.current');
+  document.querySelectorAll('.view-box [data-field]').forEach((m) => {
+    m.classList.toggle('current', m.dataset.field === fieldId);
+    if (m instanceof SVGElement && m.dataset.field === fieldId) m.parentNode.append(m); // on top
+  });
+  const mark = document.querySelector('.view-box .current');
   if (scroll && !mark) toast('That value is not in the text of this document.');
   mark?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
@@ -146,11 +288,7 @@ function watchSelection(ctx, page, picker, text, filename) {
     const id = `${start}:${end}`;
     if (!value || id === last) return;
     last = id;
-    if (value.includes('\n')) {
-      picker.replaceChildren(el('p', { class: 'muted' }, 'Select a value that sits on one line.'));
-      return;
-    }
-    drawPicker(ctx, picker, { file: filename, value, position: toPython(start) }, () => {
+    choose(ctx, picker, value, { file: filename, value, position: toPython(start) }, () => {
       last = '';
       getSelection().removeAllRanges();
     });
@@ -172,7 +310,12 @@ function wholeWords(text, start, end) {
   return [start, end];
 }
 
-async function drawPicker(ctx, picker, pick, done) {
+/**
+ * Ask what a value taken from a document is for. `pick` is {file, value, position},
+ * the position being a Python character offset. `done` is called when it closes.
+ * Resolves once it has shown what the other documents would give.
+ */
+export async function drawPicker(ctx, picker, pick, done) {
   const { state } = ctx;
   let fieldId = '';
   const name = el('input', { type: 'text', 'aria-label': 'Field name', placeholder: 'Name this field', required: true, autocomplete: 'off' });
@@ -222,5 +365,5 @@ async function drawPicker(ctx, picker, pick, done) {
   },
   el('div', { class: 'picked' }, el('strong', {}, pick.value), iconButton('close', 'Cancel', close)),
   choose, name, result, save));
-  look();
+  await look();
 }

@@ -41,6 +41,9 @@ export const api = {
   removeFile: (id, file) => call('DELETE', `${project(id)}/files/${enc(file)}`),
   fileText: (id, file) => call('GET', `${project(id)}/files/${enc(file)}/text`).then((d) => d.text),
 
+  filePages: (id, file) => call('GET', `${project(id)}/files/${enc(file)}/pages`),
+  pageUrl: (id, file, page) => `/api${project(id)}/files/${enc(file)}/pages/${page}`,
+
   results: (id) => call('GET', `${project(id)}/results`),
   setValue: (id, field, file, value) => call('PUT', cell(id, field, file), { value }),
   clearValue: (id, field, file) => call('DELETE', cell(id, field, file)),

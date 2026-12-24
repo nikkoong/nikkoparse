@@ -718,6 +718,87 @@ td.unsure button::before {
   white-space: pre;
   tab-size: 4;
 }
+.view-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.view-bar p {
+  flex: 1 1 240px;
+}
+/* Pages stay white in both themes, so what is drawn on them keeps the light colours */
+.pages {
+  --accent: #0d7a4a;
+  --mark: #cdeedd;
+  max-height: calc(100dvh - 128px);
+  overflow: auto;
+  border-radius: 8px;
+}
+.leaf {
+  position: relative;
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  overflow: hidden;
+}
+.leaf + .leaf {
+  margin-top: 12px;
+}
+.zoom-150 .leaf {
+  width: 150%;
+}
+.zoom-200 .leaf {
+  width: 200%;
+}
+.leaf img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.leaf svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.leaf svg.over {
+  cursor: pointer;
+}
+.leaf p, .leaf.gone img, .leaf.gone svg {
+  display: none;
+}
+.leaf.gone p {
+  display: block;
+  color: #62626a;
+}
+.leaf rect {
+  stroke: var(--accent);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+  mix-blend-mode: multiply;
+}
+.leaf .found {
+  fill: var(--mark);
+}
+.leaf .found.current {
+  fill: color-mix(in srgb, var(--accent) 22%, transparent);
+  stroke-width: 2;
+}
+.leaf .hover {
+  fill: color-mix(in srgb, var(--accent) 10%, transparent);
+  stroke-dasharray: 3 2;
+}
+.leaf .picked {
+  fill: color-mix(in srgb, var(--accent) 24%, transparent);
+  stroke-width: 2;
+}
 mark {
   padding: 2px 0;
   border-radius: 3px;
@@ -788,15 +869,16 @@ mark.current {
 }
 .picker form {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 9px;
 }
-.picked {
+.picker .picked {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
-.picked strong {
+.picker .picked strong {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -806,6 +888,7 @@ mark.current {
 }
 .preview ul {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
   margin-top: 5px;
 }
@@ -992,8 +1075,15 @@ label > .code {
   .reader {
     grid-template-columns: minmax(0, 1fr);
   }
-  .page {
+  .page, .pages {
     max-height: 62dvh;
+  }
+  .leaf .found.current, .leaf .picked {
+    stroke-width: 1.5;
+  }
+  /* Room to bring a value out from under the picker */
+  .reader:has(.picker:not(:empty)) {
+    padding-bottom: 50dvh;
   }
   .inspector {
     position: static;
@@ -1099,5 +1189,9 @@ label > .code {
   .segmented [aria-pressed='true'], .entry[aria-current], mark.current {
     outline: 2px solid Highlight;
     outline-offset: -2px;
+  }
+  .leaf rect {
+    fill: none;
+    stroke: Highlight;
   }
 }
