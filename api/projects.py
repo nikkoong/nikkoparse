@@ -54,11 +54,25 @@ def get_project(project_id: str) -> Response:
 
 
 @projects_bp.patch("/projects/<project_id>")
-def rename_project(project_id: str) -> Response:
-    """Change a project's name. Its id, and so its address, stays."""
-    name = storage.clean_name(body().get("name"))
+def change_project(project_id: str) -> Response:
+    """Change a project's name, or whether it keeps PDFs. Its id, and so its address, stays.
+
+    Turning ``keep_pdfs`` off deletes the copies and page pictures.
+    """
+    data = body()
+    if "name" not in data and "keep_pdfs" not in data:
+        raise NikkoParseError("There is nothing to change.")
+    name = storage.clean_name(data["name"]) if "name" in data else None
+    keep = data.get("keep_pdfs")
+    if "keep_pdfs" in data and not isinstance(keep, bool):
+        raise NikkoParseError("keep_pdfs has to be true or false.")
     with storage.editing(project_id) as project:
-        project["name"] = name
+        if name:
+            project["name"] = name
+        if keep is not None:
+            project["keep_pdfs"] = keep
+            if not keep:
+                documents.delete_copies(project_id, project)
     return jsonify(project)
 
 

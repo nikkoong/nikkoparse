@@ -34,12 +34,27 @@ def client() -> FlaskClient:
 
 @pytest.fixture
 def fake_liteparse(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Stand in for LiteParse: a "PDF" is its own text, or !reason to fail."""
+    """Stand in for LiteParse: a "PDF" is its own text, or !reason to fail.
+
+    A form feed starts a new page. The password "open sesame" opens a failing file.
+    """
 
     def parse(pdf: Path, password: str | None = None) -> dict[str, Any]:
         text = pdf.read_text(encoding="utf-8")
         if text.startswith("!") and password != "open sesame":
             raise liteparse.ParseError(text[1:])
-        return {"pages": [{"page": 1, "text": text}], "text": text}
+        pages = [{"page": n, "text": page} for n, page in enumerate(text.split("\f"), 1)]
+        return {"pages": pages, "text": "\n".join(p["text"] for p in pages)}
+
+    def images(pdf: Path, last: int, password: str | None = None) -> dict[int, bytes]:
+        parse(pdf, password)
+        return {n: f"picture of page {n}".encode() for n in range(1, last + 1)}
+
+    def image(pdf: Path, page: int) -> bytes:
+        if page > len(parse(pdf)["pages"]):
+            raise liteparse.ParseError("That page does not exist.")
+        return f"picture of page {page}".encode()
 
     monkeypatch.setattr(liteparse, "parse_pdf", parse)
+    monkeypatch.setattr(liteparse, "page_images", images)
+    monkeypatch.setattr(liteparse, "page_image", image)

@@ -1,9 +1,12 @@
-"""Bring projects saved by version 1 up to date.
+"""Bring projects saved by older versions up to date, one version at a time.
 
 Version 1 kept a field's rules in several places: ``regex``, ``suggested_regex``
 or ``regex_patterns``; one ``example_value`` or a list of ``examples``; and typed
 corrections both in the field (``manual_values``) and in ``extracted/*.json``.
 Version 2 keeps ``regex_patterns``, ``examples`` and ``manual_values``.
+
+Version 3 adds layouts, identifies files by their contents, records whether a
+copy of each PDF is kept, and remembers the values the user has checked.
 """
 
 from __future__ import annotations
@@ -13,8 +16,11 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from core.errors import UnreadableDataError
+
 logger = logging.getLogger(__name__)
 
+VERSION = 3
 VALUE_TYPES = ("text", "money", "number", "percent", "date", "date_range")
 _OLD_TYPES = {"dollar": "money", "currency": "money", "integer": "number", "float": "number"}
 
@@ -26,8 +32,48 @@ def value_type(name: object) -> str:
     return text if text in VALUE_TYPES else "text"
 
 
+def version_of(project: dict[str, Any]) -> int:
+    """Which version saved a project.
+
+    Raises:
+        UnreadableDataError: It is not a version that can be opened here.
+    """
+    version = project.get("version", 1)
+    if type(version) is not int or version < 1:
+        raise UnreadableDataError("This project's version number cannot be understood. Nothing has been changed.")
+    if version > VERSION:
+        raise UnreadableDataError(
+            "This project was saved by a newer version of nikkoParse. Update nikkoParse to open it."
+        )
+    return version
+
+
 def migrate_project(old: dict[str, Any], folder: Path) -> dict[str, Any]:
-    """Convert a version 1 project. The original is left as it was."""
+    """Convert an older project to the current version. ``old`` is not changed."""
+    project = old
+    if version_of(project) == 1:
+        project = _from_version_1(project, folder)
+    if project["version"] == 2:
+        project = _from_version_2(project)
+    return project
+
+
+def _from_version_2(old: dict[str, Any]) -> dict[str, Any]:
+    new_keys = {"sha256": None, "layout": None, "layout_by_hand": False, "has_pdf": False}
+    return {
+        **old,
+        "version": 3,
+        "keep_pdfs": True,
+        "layouts": [],
+        "files": [{**f, **new_keys} for f in old["files"]],
+        "schema": [
+            {**f, "regex_patterns": [{**p, "layout": None} for p in f["regex_patterns"]], "checked": {}}
+            for f in old["schema"]
+        ],
+    }
+
+
+def _from_version_1(old: dict[str, Any], folder: Path) -> dict[str, Any]:
     files = [
         {
             "filename": f["filename"],

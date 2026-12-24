@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import io
 from typing import Any
+from urllib.parse import quote
 
 import pytest
 from flask.testing import FlaskClient
+
+from core import storage
 
 BILL = "Account: A-{n}\nTotal due: $1,{n}00.50\nPaid on: 0{n}/14/2026\n"
 
@@ -69,8 +72,27 @@ class TestFiles:
         files = client.get(f"/api/projects/{bills}").json["files"]
         assert [f["filename"] for f in files] == ["bill-1.pdf", "bill-2.pdf", "locked.pdf"]
 
-    def test_the_same_name_is_not_added_twice(self, client: FlaskClient, bills: str) -> None:
-        assert _upload(client, bills, "BILL-1.PDF", "different")["skipped"]
+    def test_uploads_say_how_they_went(self, client: FlaskClient, bills: str) -> None:
+        other = _upload(client, bills, "BILL-1.PDF", "different")
+        assert (other["outcome"], other["filename"]) == ("renamed", "BILL-1 (2).PDF")
+        same = _upload(client, bills, "march.pdf", BILL.format(n=1))
+        assert (same["outcome"], same["same_as"]) == ("duplicate", "bill-1.pdf")
+
+    def test_pages(self, client: FlaskClient, bills: str) -> None:
+        path = f"/api/projects/{bills}/files"
+        picture = client.get(f"{path}/bill-1.pdf/pages/1")
+        assert (picture.status_code, picture.mimetype, picture.data) == (200, "image/png", b"picture of page 1")
+        for missing in ("bill-1.pdf/pages/2", "bill-1.pdf/pages/0", "nothing.pdf/pages/1"):
+            response = client.get(f"{path}/{missing}")
+            assert response.status_code == 404
+            assert response.json["error"]
+
+    def test_names_with_odd_characters_have_addresses(self, client: FlaskClient, bills: str) -> None:
+        name = _upload(client, bills, "Q1 #2 50% (a).pdf", "x")["filename"]
+        address = f"/api/projects/{bills}/files/{quote(name)}"
+        assert client.get(f"{address}/pages/1").data == b"picture of page 1"
+        assert client.get(f"{address}/text").json["text"] == "x"
+        assert client.delete(address).status_code == 200
 
     def test_names_cannot_point_elsewhere(self, client: FlaskClient, bills: str) -> None:
         assert _upload(client, bills, "../../évasion.pdf", "x")["filename"] == "évasion.pdf"
@@ -84,6 +106,28 @@ class TestFiles:
         assert client.delete(f"/api/projects/{bills}/files/bill-1.pdf").status_code == 200
         _upload(client, bills, "bill-1.pdf", BILL.format(n=3))
         assert _cells(client, bills) == ["A-3", "A-2"]
+
+
+class TestProjectSettings:
+    def test_turning_off_copies_deletes_them(self, client: FlaskClient, bills: str) -> None:
+        _upload(client, bills, "locked.pdf", "!This PDF needs a password.", password="open sesame")
+        folder = storage.project_dir(bills)
+        assert (folder / "pdfs").is_dir() and (folder / "pages").is_dir()
+        changed = client.patch(f"/api/projects/{bills}", json={"keep_pdfs": False}).json
+        assert (changed["keep_pdfs"], changed["name"]) == (False, "Bills")
+        assert not any(f["has_pdf"] for f in changed["files"])
+        assert not (folder / "pdfs").exists() and not (folder / "pages").exists()
+        assert client.get(f"/api/projects/{bills}/files/bill-1.pdf/pages/1").status_code == 404
+        assert _cells(client, bills) == ["A-1", "A-2", None]
+
+    def test_both_at_once(self, client: FlaskClient, bills: str) -> None:
+        changed = client.patch(f"/api/projects/{bills}", json={"name": "Gas", "keep_pdfs": True}).json
+        assert (changed["name"], changed["keep_pdfs"]) == ("Gas", True)
+
+    @pytest.mark.parametrize("change", [{}, {"name": " "}, {"keep_pdfs": "no"}, {"name": "x", "keep_pdfs": 0}])
+    def test_bad_changes_are_refused(self, client: FlaskClient, bills: str, change: dict[str, Any]) -> None:
+        assert client.patch(f"/api/projects/{bills}", json=change).status_code == 400
+        assert client.get(f"/api/projects/{bills}").json["name"] == "Bills"
 
 
 class TestFields:

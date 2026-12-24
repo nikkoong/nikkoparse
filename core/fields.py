@@ -24,6 +24,7 @@ def new_field(label: str, value_type: str = "text") -> Field:
         "regex_patterns": [],
         "examples": [],
         "manual_values": {},
+        "checked": {},
     }
 
 

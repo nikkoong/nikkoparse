@@ -12,6 +12,7 @@ import logging
 import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -21,11 +22,16 @@ logger = logging.getLogger(__name__)
 
 TEXT_TIMEOUT = 120
 OCR_TIMEOUT = 600
+DPI = 144
 ROOT = Path(__file__).resolve().parent.parent
 
 
 class ParseError(NikkoParseError):
     """This PDF could not be read. The message says why."""
+
+
+NOT_INSTALLED = "LiteParse is not installed. Run ./setup.sh, then start nikkoParse again."
+WOULD_NOT_START = "LiteParse would not start. Run ./setup.sh again."
 
 
 def command() -> str | None:
@@ -40,7 +46,7 @@ def version() -> str | None:
     if not lit:
         return None
     try:
-        result = subprocess.run([lit, "--version"], capture_output=True, text=True, timeout=15)
+        result = subprocess.run([lit, "--version"], check=False, capture_output=True, text=True, timeout=15)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return result.stdout.strip() if result.returncode == 0 else None
@@ -70,7 +76,7 @@ def parse_pdf(pdf: Path, password: str | None = None) -> dict[str, Any]:
 def _run(pdf: Path, password: str | None, ocr: bool) -> dict[str, Any]:
     lit = command()
     if not lit:
-        raise NikkoParseError("LiteParse is not installed. Run ./setup.sh, then start nikkoParse again.")
+        raise NikkoParseError(NOT_INSTALLED)
     out = pdf.with_suffix(".json")
     args = [lit, "parse", str(pdf), "--format", "json", "-o", str(out), "--quiet"]
     args += ["--ocr-language", os.environ.get("NIKKOPARSE_OCR_LANGUAGE", "eng")] if ocr else ["--no-ocr"]
@@ -78,12 +84,12 @@ def _run(pdf: Path, password: str | None, ocr: bool) -> dict[str, Any]:
         args += ["--password", password]
     try:
         result = subprocess.run(
-            args, capture_output=True, text=True, timeout=OCR_TIMEOUT if ocr else TEXT_TIMEOUT
+            args, check=False, capture_output=True, text=True, timeout=OCR_TIMEOUT if ocr else TEXT_TIMEOUT
         )
     except subprocess.TimeoutExpired as e:
         raise ParseError("This took too long to read.") from e
     except OSError as e:
-        raise NikkoParseError("LiteParse would not start. Run ./setup.sh again.") from e
+        raise NikkoParseError(WOULD_NOT_START) from e
     if result.returncode != 0:
         logger.warning("LiteParse: %s", result.stderr.strip()[-500:])
         raise ParseError(_explain(result.stderr))
@@ -92,6 +98,47 @@ def _run(pdf: Path, password: str | None, ocr: bool) -> dict[str, Any]:
     except (OSError, ValueError) as e:
         raise ParseError("LiteParse did not return anything readable.") from e
     return data if isinstance(data, dict) else {"text": str(data)}
+
+
+def page_image(pdf: Path, page: int, dpi: int = DPI) -> bytes:
+    """A picture of one page, as PNG. Pages count from 1.
+
+    Raises:
+        ParseError: The page could not be drawn, or does not exist.
+    """
+    images = _screenshot(pdf, str(page), dpi, None)
+    if page not in images:
+        raise ParseError("That page does not exist.")
+    return images[page]
+
+
+def page_images(pdf: Path, last: int, password: str | None = None, dpi: int = DPI) -> dict[int, bytes]:
+    """Pictures of pages 1 to ``last``, as PNG, by page number.
+
+    Raises:
+        ParseError: The pages could not be drawn.
+    """
+    return _screenshot(pdf, f"1-{last}", dpi, password)
+
+
+def _screenshot(pdf: Path, pages: str, dpi: int, password: str | None) -> dict[int, bytes]:
+    lit = command()
+    if not lit:
+        raise NikkoParseError(NOT_INSTALLED)
+    with tempfile.TemporaryDirectory(prefix="nikkoparse-") as out:
+        args = [lit, "screenshot", str(pdf), "-o", out, "--target-pages", pages, "--dpi", str(dpi), "--quiet"]
+        if password:
+            args += ["--password", password]
+        try:
+            result = subprocess.run(args, check=False, capture_output=True, text=True, timeout=TEXT_TIMEOUT)
+        except subprocess.TimeoutExpired as e:
+            raise ParseError("This took too long to draw.") from e
+        except OSError as e:
+            raise NikkoParseError(WOULD_NOT_START) from e
+        if result.returncode != 0:
+            logger.warning("LiteParse: %s", result.stderr.strip()[-500:])
+            raise ParseError(_explain(result.stderr))
+        return {int(p.stem.rsplit("_", 1)[1]): p.read_bytes() for p in Path(out).glob("page_*.png")}
 
 
 def _explain(stderr: str) -> str:

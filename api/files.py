@@ -29,6 +29,12 @@ def get_file_text(project_id: str, filename: str) -> Response:
     return jsonify({"filename": filename, "text": documents.document_text(project_id, filename)})
 
 
+@files_bp.get("/projects/<project_id>/files/<path:filename>/pages/<int:n>")
+def get_page(project_id: str, filename: str, n: int) -> Response:
+    """A picture of one page."""
+    return Response(documents.page_picture(project_id, filename, n), mimetype="image/png")
+
+
 @files_bp.delete("/projects/<project_id>/files/<path:filename>")
 def remove_file(project_id: str, filename: str) -> Response:
     """Take a document out of a project."""

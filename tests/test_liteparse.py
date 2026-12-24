@@ -68,6 +68,42 @@ class TestParsePdf:
             liteparse.parse_pdf(tmp_path / "a.pdf")
 
 
+class TestPageImages:
+    @pytest.fixture
+    def shots(self, monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+        """A pretend ``lit screenshot`` that draws the first and last page asked for."""
+        calls: list[list[str]] = []
+
+        def run(args: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+            calls.append(args)
+            pages = args[args.index("--target-pages") + 1].split("-")
+            for page in {pages[0], pages[-1]}:
+                (Path(args[args.index("-o") + 1]) / f"page_{page}.png").write_bytes(page.encode())
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        monkeypatch.setattr(liteparse, "command", lambda: "lit")
+        monkeypatch.setattr(subprocess, "run", run)
+        return calls
+
+    def test_one_page(self, shots: list[list[str]], tmp_path: Path) -> None:
+        assert liteparse.page_image(tmp_path / "a.pdf", 3) == b"3"
+        assert shots[0][1] == "screenshot"
+        assert shots[0][shots[0].index("--dpi") + 1] == "144"
+        assert "--password" not in shots[0]
+
+    def test_several_with_a_password(self, shots: list[list[str]], tmp_path: Path) -> None:
+        assert liteparse.page_images(tmp_path / "a.pdf", 12, "pw") == {1: b"1", 12: b"12"}
+        assert shots[0][-1] == "pw"
+
+    def test_a_page_that_is_not_there(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        monkeypatch.setattr(liteparse, "command", lambda: "lit")
+        monkeypatch.setattr(
+            subprocess, "run", lambda args, **_: subprocess.CompletedProcess(args, 1, "", "page 9 out of range")
+        )
+        with pytest.raises(liteparse.ParseError):
+            liteparse.page_image(tmp_path / "a.pdf", 9)
+
+
 class TestTextOf:
     @pytest.mark.parametrize(
         ("data", "expected"),
@@ -89,7 +125,11 @@ class TestRealLiteParse:
         project = client.post("/api/projects/sample")
         assert project.status_code == 201
         project_id = project.json["id"]
-        assert all(f["parsed"] for f in project.json["files"])
+        assert all(f["parsed"] and f["has_pdf"] and f["sha256"] for f in project.json["files"])
+        first = project.json["files"][0]["filename"]
+        picture = client.get(f"/api/projects/{project_id}/files/{first}/pages/1")
+        assert picture.data.startswith(b"\x89PNG")
+        assert client.get(f"/api/projects/{project_id}/files/{first}/pages/9").status_code == 404
         found = {s["label"]: s["samples"] for s in client.get(f"/api/projects/{project_id}/suggestions").json}
         assert found["Total Amount Due"] == ["$141.01", "$228.76", "$124.16"]
         assert found["Due Date"] == ["February 6, 2026", "March 8, 2026", "April 5, 2026"]
