@@ -65,13 +65,9 @@ A local tool for extracting structured data from PDF documents using intelligent
 
 ## Usage
 
-![Homepage](image-3.png)
 
-![Document Preview](image.png)
 
-![Field Definition](image-1.png)
 
-![Extraction Results](image-2.png)
 
 
 
