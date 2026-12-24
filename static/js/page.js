@@ -235,13 +235,13 @@ export function pageView(info, { label, src, onPick }) {
 
   return {
     box,
-    /** Draw the found values: [{field, label, start, end}], the current one on top. */
+    /** Draw the found values: [{field, label, start, end, guess}], the current one on top. */
     outline(marks, current) {
       for (const svg of leaves.values()) svg.querySelectorAll('.found').forEach((node) => node.remove());
       for (const mark of [...marks].sort((a, b) => (a.field === current) - (b.field === current))) {
         for (const b of boxes(words, mark.start, mark.end)) {
-          leaves.get(b.page).append(rect(b, mark.field === current ? 'found current' : 'found', mark.label,
-            { 'data-field': mark.field }));
+          const kind = mark.guess ? 'guess' : mark.field === current ? 'found current' : 'found';
+          leaves.get(b.page).append(rect(b, kind, mark.label, { 'data-field': mark.field }));
         }
       }
     },

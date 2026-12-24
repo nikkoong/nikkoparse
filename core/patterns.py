@@ -310,6 +310,12 @@ def hits(patterns: list[dict[str, str]], example: Example, text: str) -> bool:
     return False
 
 
+def misses(pattern: dict[str, str], example: Example, text: str) -> bool:
+    """Whether a pattern finds something else than the example in its document."""
+    m = _first(pattern["pattern"], text)
+    return m is not None and " ".join(m.value.split()) != " ".join(example.value.split())
+
+
 def _common_type(values: list[str]) -> str:
     kinds = {detect_type(v) for v in values}
     if len(kinds) == 1:

@@ -5,7 +5,14 @@ from __future__ import annotations
 import pytest
 import regex as re
 
-from core.values import day_first, detect_type, parse_date, parse_number, tidy, value_pattern
+from core.values import (
+    day_first,
+    detect_type,
+    parse_date,
+    parse_number,
+    tidy,
+    value_pattern,
+)
 
 
 class TestDetectType:
@@ -113,3 +120,8 @@ class TestTidy:
         assert tidy("$0.1532", "money") == "0.1532"
         assert tidy("4.5%", "percent") == "4.5"
         assert tidy("unknown", "money") == "unknown"
+
+
+def test_a_date_does_not_start_inside_an_amount() -> None:
+    found = re.search(value_pattern("date"), "$412.81 August 31, 2025", re.IGNORECASE)
+    assert found and found[1] == "August 31, 2025"

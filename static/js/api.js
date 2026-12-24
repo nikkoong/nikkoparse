@@ -29,7 +29,7 @@ export const api = {
   createProject: (name) => call('POST', '/projects', { name }),
   createSample: () => call('POST', '/projects/sample', {}),
   project: (id) => call('GET', project(id)),
-  renameProject: (id, name) => call('PATCH', project(id), { name }),
+  changeProject: (id, change) => call('PATCH', project(id), change),
   deleteProject: (id) => call('DELETE', project(id)),
 
   addFile(id, file, password) {
@@ -47,6 +47,11 @@ export const api = {
   results: (id) => call('GET', `${project(id)}/results`),
   setValue: (id, field, file, value) => call('PUT', cell(id, field, file), { value }),
   clearValue: (id, field, file) => call('DELETE', cell(id, field, file)),
+  setChecked: (id, field, filenames, checked) =>
+    call('PUT', `${project(id)}/checked`, { field_id: field, filenames, checked }),
+  renameLayout: (id, layout, name) => call('PATCH', `${project(id)}/layouts/${enc(layout)}`, { name }),
+  mergeLayout: (id, layout, into) => call('POST', `${project(id)}/layouts/${enc(layout)}/merge`, { into }),
+  moveFile: (id, file, layout) => call('PATCH', `${project(id)}/files/${enc(file)}/layout`, { layout }),
   exportUrl: (id, format, tidy) => `/api${project(id)}/export?format=${format}&tidy=${tidy ? 1 : 0}`,
   exportText: (id, format, tidy) => call('GET', `${project(id)}/export?format=${format}&tidy=${tidy ? 1 : 0}`),
 
@@ -57,6 +62,4 @@ export const api = {
   updateField: (id, field, change) => call('PATCH', `${project(id)}/fields/${enc(field)}`, change),
   deleteField: (id, field) => call('DELETE', `${project(id)}/fields/${enc(field)}`),
   tryPatterns: (id, patterns) => call('POST', `${project(id)}/patterns/try`, { regex_patterns: patterns }),
-  aiPrompt: (id) => call('GET', `${project(id)}/ai-prompt`).then((d) => d.prompt),
-  aiReply: (id, reply) => call('POST', `${project(id)}/ai-reply`, { reply }),
 };

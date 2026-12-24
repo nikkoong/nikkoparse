@@ -58,3 +58,10 @@ class TestRowsOfTables:
         bills = {f"{n}.pdf": f"Delivery      $2{n}.40\nSales tax     4.5%     $4.2{n}\n" for n in range(4)}
         found = {s["label"]: s for s in suggest([], as_docs(bills))}
         assert found["Sales tax"]["samples"] == ["$4.20", "$4.21", "$4.22"]
+
+    def test_a_number_with_letters_and_one_without_are_joined(self) -> None:
+        ours = as_docs({f"a{n}.pdf": f"Invoice number: INV-10{n}\nShipping       $1{n}.00\n" for n in range(3)}, "l1")
+        theirs = as_docs({f"b{n}.pdf": f"Invoice no: 220{n}\nCarriage     $4{n}.00\n" for n in range(3)}, "l2")
+        docs = {**ours, **theirs}
+        (field,) = [s for s in suggest([], docs) if s["label"] == "Invoice Number"]
+        assert (field["value_type"], field["found"]) == ("text", 6)

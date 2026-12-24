@@ -1,4 +1,8 @@
-import { button, el, icon, plural } from './dom.js';
+import { button, el, fill, icon, iconButton, plural } from './dom.js';
+import { gridKeys } from './grid.js';
+import { sortRows } from './sort.js';
+
+const SEARCH_FROM = 8; // documents before a search box is worth its room
 
 const STATUS = {
   found: 'found',
@@ -26,48 +30,122 @@ export function drawTable(ctx) {
         el('h2', {}, suggestions.length ? 'Or pick your own' : 'Pick the values you want'),
         el('p', {}, 'Open a document and select a value. nikkoParse looks at the words around it and finds the same value in the others.'),
         button(`Open ${rows[0].filename}`, () => ctx.open(rows[0].filename)))
-      : el('section', { class: 'sheet' },
-        el('div', { class: 'scroller', tabindex: '0', role: 'region', 'aria-label': 'Values' },
-          el('table', {},
-            el('thead', {}, el('tr', {},
-              el('th', { scope: 'col' }, 'Document'),
-              fields.map((f) => el('th', { scope: 'col' },
-                el('button', {
-                  type: 'button', 'data-key': `head-${f.field_id}`, title: `Edit ${f.label}`, onclick: () => ctx.editField(f),
-                }, f.label, icon('edit')))))),
-            el('tbody', {}, rows.map((row) => el('tr', {},
-              el('th', { scope: 'row' }, el('button', { type: 'button', onclick: () => ctx.open(row.filename) }, row.filename)),
-              fields.map((f) => drawCell(ctx, row, f))))))),
-        el('p', { class: 'muted' }, summary(fields, rows))));
+      : drawSheet(ctx));
 }
 
-function drawCell(ctx, row, field) {
+/** The table with what stands above it: what is waiting, the search and the switch. */
+function drawSheet(ctx) {
+  const { state } = ctx;
+  const { fields, rows, table: view } = state;
+  const needing = rows.filter((row) => fields.some((f) => row.cells[f.field_id].attention));
+  const head = el('thead');
+  const body = el('tbody');
+  const table = el('table', { role: 'grid', 'aria-label': 'Values' }, head, body);
+  const settle = gridKeys(table, view.cursor);
+  const said = el('p', { class: 'muted', role: 'status' });
+
+  const show = () => {
+    const query = rows.length >= SEARCH_FROM ? view.query.trim().toLowerCase() : '';
+    const wanted = (view.needs ? needing : rows).filter((row) => row.filename.toLowerCase().includes(query));
+    fill(head, headRow(ctx, show));
+    fill(body, sortRows(wanted, fields, view.sort).map((row) => el('tr', { 'data-file': row.filename },
+      el('th', { scope: 'row' },
+        el('button', { type: 'button', 'data-key': `cell:${row.filename}:0`, onclick: () => ctx.open(row.filename) }, row.filename)),
+      fields.map((f, i) => drawCell(ctx, row, f, i + 1)))));
+    let note = 'Choose a value to see it in its document.';
+    if (!wanted.length) note = view.needs && !query ? 'Nothing needs checking.' : 'No document matches.';
+    else if (wanted.length < rows.length) note = `${wanted.length} of ${plural(rows.length, 'document')} shown.`;
+    said.textContent = note;
+    settle();
+  };
+
+  const search = rows.length >= SEARCH_FROM && el('input', {
+    type: 'search', value: view.query, placeholder: 'Search by name', 'aria-label': 'Search documents by name', 'data-key': 'search',
+    oninput: (e) => {
+      view.query = e.target.value;
+      show();
+    },
+  });
+  const filter = (needs, name) => button(name, (e) => {
+    view.needs = needs;
+    for (const other of e.target.parentNode.children) other.setAttribute('aria-pressed', String(other === e.target));
+    show();
+  }, { class: null, 'aria-pressed': String(view.needs === needs), 'data-key': `filter-${needs}` });
+  const scroller = el('div', {
+    class: 'scroller',
+    onscroll: (e) => {
+      view.scroll = [e.target.scrollLeft, e.target.scrollTop];
+    },
+  }, table);
+  show();
+  queueMicrotask(() => scroller.scrollTo(...view.scroll));
+
+  return el('section', { class: 'sheet' },
+    drawWaiting(ctx),
+    el('div', { class: 'sheet-tools' },
+      search,
+      el('div', { class: 'segmented', role: 'group', 'aria-label': 'Show' },
+        filter(false, 'All'),
+        filter(true, `Needs checking (${needing.length})`))),
+    scroller,
+    said);
+}
+
+/** Column names sort the table: ascending, descending, then the order of the documents. */
+function headRow(ctx, show) {
+  const { fields, table: view } = ctx.state;
+  const column = (id, name, index, field) => {
+    const direction = view.sort?.column === id ? view.sort.direction : 0;
+    const sort = () => {
+      view.sort = direction === 0 ? { column: id, direction: 1 } : direction === 1 ? { column: id, direction: -1 } : null;
+      show();
+      document.querySelector(`[data-key="head:${index}"]`).focus();
+    };
+    return el('th', { scope: 'col', class: field?.value_type, 'aria-sort': ['descending', 'none', 'ascending'][direction + 1] },
+      el('div', { class: 'col-head' },
+        el('button', { type: 'button', class: 'sort', 'data-key': `head:${index}`, title: `Sort by ${name}`, onclick: sort },
+          name, direction !== 0 && icon(direction === 1 ? 'up' : 'down')),
+        field && iconButton('edit', `Edit ${name}`, () => ctx.editField(field), { class: 'icon-btn edit', 'data-key': `edit:${index}` })));
+  };
+  return el('tr', {},
+    column('filename', 'Document', 0),
+    fields.map((f, i) => column(f.field_id, f.label, i + 1, f)));
+}
+
+function drawCell(ctx, row, field, index) {
   const cell = row.cells[field.field_id];
-  const note = cell.choices.length > 1 && cell.unsure ? `${cell.choices.length} possible values` : cell.unsure ? 'worth checking' : STATUS[cell.status];
-  return el('td', { class: `${field.value_type} ${cell.status}${cell.unsure ? ' unsure' : ''}` },
+  const doubt = cell.attention && cell.value !== null;
+  let note = STATUS[cell.status];
+  if (cell.checked) note = 'checked by you';
+  else if (doubt) note = cell.choices.length > 1 ? `${cell.choices.length} possible values` : 'worth checking';
+  const state = `${cell.status}${doubt ? ' unsure' : ''}${cell.attention && !cell.value ? ' blank' : ''}`;
+  return el('td', { class: `${field.value_type} ${state}` },
     el('button', {
       type: 'button',
+      'data-key': `cell:${row.filename}:${index}`,
       title: cell.error || `Show in ${row.filename} (${note})`,
       'aria-label': `${field.label}: ${cell.value || 'none'}, ${note}`,
       onclick: () => ctx.open(row.filename, field.field_id),
     }, cell.value || '–'));
 }
 
-function summary(fields, rows) {
-  let missing = 0;
-  let unsure = 0;
-  for (const row of rows) {
-    for (const f of fields) {
-      const cell = row.cells[f.field_id];
-      if (cell.status === 'missing') missing += 1;
-      else if (cell.unsure) unsure += 1;
-    }
-  }
-  return [
-    missing ? `${plural(missing, 'value')} not found.` : 'Every value was found.',
-    unsure ? `${plural(unsure, 'value')} marked with a dot could be wrong, so check ${unsure === 1 ? 'it' : 'them'} first.` : '',
-    'Choose a value to see it in its document.',
-  ].filter(Boolean).join(' ');
+/** How much is blank or doubtful, and the way to go through it. */
+function drawWaiting(ctx) {
+  const { fields, rows, gaps } = ctx.state;
+  const waiting = rows.flatMap((row) => fields.map((f) => row.cells[f.field_id])).filter((cell) => cell.attention);
+  const blank = waiting.filter((cell) => !cell.value).length;
+  const doubt = waiting.length - blank;
+  if (!gaps.length) return el('p', { class: 'waiting muted' }, 'Nothing left to check.');
+  return el('div', { class: 'waiting notice' },
+    el('p', {},
+      el('strong', {}, `${plural(gaps.length, 'thing')} to check`),
+      ' ',
+      el('span', { class: 'muted' }, [
+        blank && `${plural(blank, 'value')} blank`,
+        doubt && `${doubt} marked with a dot could be wrong`,
+      ].filter(Boolean).join(', '))),
+    button(gaps.length === 1 ? 'Go through it' : 'Go through them', ctx.fill.start,
+      { class: 'btn primary', 'data-key': 'go-through' }));
 }
 
 function drawSuggestions(ctx) {

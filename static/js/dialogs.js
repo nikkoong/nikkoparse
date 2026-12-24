@@ -1,5 +1,6 @@
 import { api } from './api.js';
 import { attempt, button, dialog, el, icon, iconButton, plural, toast } from './dom.js';
+import { patternEditor } from './patterns.js';
 
 const TYPES = { text: 'Text', money: 'Money', number: 'Number', percent: 'Percent', date: 'Date', date_range: 'Date range' };
 
@@ -7,27 +8,26 @@ const TYPES = { text: 'Text', money: 'Money', number: 'Number', percent: 'Percen
 export function fieldDialog(ctx, field) {
   const { state } = ctx;
   const index = state.fields.findIndex((f) => f.field_id === field.field_id);
-  const start = field.regex_patterns.map((p) => p.pattern).join('\n');
 
   const close = dialog('Edit field', () => {
     const label = el('input', { type: 'text', value: field.label, required: true, autofocus: true, autocomplete: 'off' });
     const type = el('select', {}, Object.entries(TYPES).map(([k, v]) => el('option', { value: k, selected: k === field.value_type }, v)));
-    const patterns = el('textarea', { rows: 4, spellcheck: 'false', class: 'code', value: start });
     const results = el('div', { class: 'preview', 'aria-live': 'polite' });
     const error = el('p', { class: 'error', role: 'alert' });
-    const lines = () => patterns.value.split('\n').map((s) => s.trim()).filter(Boolean);
-    // A pattern left as it was keeps its kind, so later corrections can still improve it
-    const built = () => lines().map((p) => field.regex_patterns.find((old) => old.pattern === p) || { type: 'custom', pattern: p });
 
     let timer;
+    const patterns = patternEditor(state, field, () => {
+      clearTimeout(timer);
+      timer = setTimeout(test, 400);
+    });
     const test = async () => {
-      if (!lines().length) {
+      if (!patterns.built().length) {
         results.replaceChildren(el('p', { class: 'muted' }, 'With no pattern, only values you pick or type are used.'));
         error.textContent = '';
         return;
       }
       try {
-        const rows = await api.tryPatterns(state.id, built());
+        const rows = await api.tryPatterns(state.id, patterns.built());
         error.textContent = '';
         const found = rows.filter((r) => r.value);
         results.replaceChildren(
@@ -38,10 +38,6 @@ export function fieldDialog(ctx, field) {
         error.textContent = problem.message;
       }
     };
-    patterns.addEventListener('input', () => {
-      clearTimeout(timer);
-      timer = setTimeout(test, 400);
-    });
     test();
 
     const move = (to) => async () => {
@@ -56,7 +52,7 @@ export function fieldDialog(ctx, field) {
         e.preventDefault();
         const change = { label: label.value };
         if (type.value !== field.value_type) change.value_type = type.value;
-        if (patterns.value !== start) change.regex_patterns = built();
+        if (patterns.changed()) change.regex_patterns = patterns.built();
         try {
           await api.updateField(state.id, field.field_id, change);
         } catch (problem) {
@@ -71,8 +67,9 @@ export function fieldDialog(ctx, field) {
     results,
     el('details', {},
       el('summary', {}, 'Patterns'),
-      el('p', { class: 'muted' }, 'Regular expressions, one to a line. They are tried from the top, and the first group is the value.'),
-      patterns),
+      el('div', { class: 'form' },
+        el('p', { class: 'muted' }, 'Regular expressions, one to a line. They are tried from the top, and the first group is the value.'),
+        patterns.nodes)),
     error,
     el('div', { class: 'actions' },
       iconButton('left', 'Move left', move(index - 1), { disabled: index === 0 }),
@@ -85,6 +82,39 @@ export function fieldDialog(ctx, field) {
       button('Cancel', () => close()),
       button('Save', null, { type: 'submit', class: 'btn primary' })));
   }, { wide: true });
+}
+
+/** The project's name, and whether it keeps copies of the PDFs. */
+export function settingsDialog(ctx) {
+  const { state } = ctx;
+  const { project } = state;
+  const close = dialog('Project settings', () => {
+    const name = el('input', { type: 'text', value: project.name, required: true, autofocus: true, autocomplete: 'off' });
+    const keep = el('input', { type: 'checkbox', checked: project.keep_pdfs });
+    const error = el('p', { class: 'error', role: 'alert' });
+    return el('form', {
+      class: 'form',
+      onsubmit: async (e) => {
+        e.preventDefault();
+        try {
+          await api.changeProject(state.id, { name: name.value, keep_pdfs: keep.checked });
+        } catch (problem) {
+          error.textContent = problem.message;
+          return;
+        }
+        close();
+        await ctx.refresh();
+        if (project.keep_pdfs && !keep.checked) toast('The copies of the PDFs have been deleted.');
+      },
+    },
+    el('label', {}, 'Name', name),
+    el('label', { class: 'check' }, keep,
+      el('span', {}, 'Keep copies of the PDFs', el('small', {},
+        'They are used to show the pages, and are not encrypted. Turning this off deletes this project’s copies and page pictures. '
+        + 'Text and values stay, and your own files are not touched.'))),
+    error,
+    el('div', { class: 'actions' }, button('Cancel', () => close()), button('Save', null, { type: 'submit', class: 'btn primary' })));
+  });
 }
 
 export function exportDialog(ctx) {
@@ -117,38 +147,4 @@ export function exportDialog(ctx) {
         row('JSON file', 'For other programs', download('json'))),
     ];
   });
-}
-
-export function aiDialog(ctx) {
-  const { state } = ctx;
-  const close = dialog('Ask an AI for patterns', () => {
-    const reply = el('textarea', { rows: 6, class: 'code', spellcheck: 'false', placeholder: '{"fields": [ … ]}' });
-    const error = el('p', { class: 'error', role: 'alert' });
-    return [
-      el('p', {}, 'For documents that are hard to match, an AI assistant can write the patterns. nikkoParse never contacts one: you copy the question, and paste back the answer.'),
-      el('p', { class: 'notice bad' }, 'The question contains the text of up to three of your documents, including any names, addresses and account numbers. Whoever runs the assistant will receive it.'),
-      button('Copy the question', async () => {
-        const prompt = await attempt(() => api.aiPrompt(state.id));
-        if (!prompt) return;
-        try {
-          await navigator.clipboard.writeText(prompt);
-          toast('Copied.');
-        } catch {
-          toast('The browser did not allow copying.');
-        }
-      }),
-      el('label', { class: 'form' }, 'Paste the answer', reply),
-      error,
-      el('div', { class: 'actions' }, button('Cancel', () => close()), button('Use these patterns', async () => {
-        try {
-          const { added, updated } = await api.aiReply(state.id, reply.value);
-          close();
-          await ctx.refresh({ suggest: true });
-          toast([added && `Added ${plural(added, 'field')}.`, updated && `Updated ${plural(updated, 'field')}.`].filter(Boolean).join(' '));
-        } catch (problem) {
-          error.textContent = problem.message;
-        }
-      }, { class: 'btn primary' })),
-    ];
-  }, { wide: true });
 }

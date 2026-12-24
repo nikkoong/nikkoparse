@@ -29,7 +29,7 @@ export async function showHome(app) {
   const card = (p) =>
     el('li', { class: 'card' },
       p.unreadable
-        ? el('div', { class: 'card-main' }, el('strong', {}, p.name), el('span', { class: 'bad' }, 'project.json is damaged'))
+        ? el('div', { class: 'card-main' }, el('strong', {}, p.name), el('span', { class: 'bad' }, p.reason))
         : el('a', { class: 'card-main', href: `/project/${encodeURIComponent(p.id)}` },
           el('strong', {}, p.name),
           el('span', {}, `${plural(p.doc_count, 'document')}, ${plural(p.field_count, 'field')}`),
@@ -37,12 +37,12 @@ export async function showHome(app) {
       !p.unreadable && el('div', { class: 'card-tools' },
         iconButton('edit', `Rename ${p.name}`, () =>
           ask('Rename project', 'Name', { value: p.name }, async (name) => {
-            await api.renameProject(p.id, name);
+            await api.changeProject(p.id, { name });
             refresh();
           })),
         iconButton('trash', `Delete ${p.name}`, async () => {
           const sure = await confirm('Delete project?',
-            `“${p.name}” and the text of its ${plural(p.doc_count, 'document')} will be deleted for good. Your PDFs are not touched.`,
+            `“${p.name}” and what nikkoParse kept of its ${plural(p.doc_count, 'document')}, the text and any copies of the PDFs, will be deleted for good. Your own files are not touched.`,
             'Delete');
           if (sure) {
             await attempt(() => api.deleteProject(p.id));
@@ -75,6 +75,7 @@ export async function showHome(app) {
           button('Try it with sample bills', sample, { disabled: !status.liteparse })))),
     el('footer', { class: 'home-foot' },
       el('p', { class: 'muted' },
-        `Everything stays on this computer, in ${status.data_dir}. nikkoParse keeps the text of your documents, not the PDFs.`),
+        `Everything stays on this computer, in ${status.data_dir}. Copies of your PDFs are kept there too, unencrypted, `
+        + 'unless a project’s settings turn that off. Passwords are never saved. A PDF that needs one is kept only as pictures of its pages.'),
       themePicker()));
 }

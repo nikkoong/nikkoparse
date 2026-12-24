@@ -1,6 +1,9 @@
 import { api } from './api.js';
 import { ask, attempt, button, el, icon, iconButton, plural, toast } from './dom.js';
+import { drawFields } from './inspector.js';
+import { layoutDialog, layoutSelect, several } from './layouts.js';
 import { pageView } from './page.js';
+import { converter, occurrences, trimmed, wholeWords } from './text.js';
 
 const VIEW = 'nikkoparse-view';
 const ZOOMS = {
@@ -29,14 +32,6 @@ function rememberView(view) {
   }
 }
 
-/** Python counts characters; JavaScript counts some, such as emoji, twice. */
-function converter(text) {
-  const units = [0];
-  for (const ch of text) units.push(units[units.length - 1] + ch.length);
-  if (units.length === text.length + 1) return { toJs: (i) => i, toPython: (i) => i };
-  return { toJs: (i) => units[i], toPython: (i) => units.indexOf(i) };
-}
-
 /** One document: its pages or text, with the values marked, beside the list of fields. */
 export function drawDocument(ctx) {
   const { state } = ctx;
@@ -56,7 +51,13 @@ export function drawDocument(ctx) {
         await ctx.refresh();
       });
   const inspector = el('aside', { class: 'inspector', 'aria-label': 'Values in this document' },
-    picker, drawFields(ctx, filename),
+    picker,
+    several(state) && el('div', { class: 'layout-row' },
+      el('span', { class: 'muted', 'aria-hidden': 'true' }, 'Layout'),
+      layoutSelect(ctx, filename),
+      iconButton('edit', 'Rename or merge this layout',
+        () => layoutDialog(ctx, state.layouts.find((one) => one.id === file.layout)), { 'data-key': 'layout-edit' })),
+    drawFields(ctx, filename),
     el('div', { class: 'pad' }, button('Add an empty field', byHand, { class: 'link' })));
   const paper = el('section', { class: 'paper' }, el('div', { class: 'page', role: 'status' }, 'Opening…'));
   const reader = el('div', { class: 'reader', 'data-doc': key }, paper, inspector);
@@ -97,14 +98,17 @@ function showDocument(ctx, doc, scrolled) {
       shown = current;
     }
     // The pictures outlive a redraw, but the picker they report to does not
-    shown.onPick = async (start, end) => {
-      const { toJs } = converter(text);
-      const value = text.slice(toJs(start), toJs(end)).replace(/[,;:]+$/, '');
-      await choose(ctx, picker, value, { file: filename, value, position: start }, shown.pages.clear);
+    shown.onPick = async (first, last) => {
+      const { toJs, toPython } = converter(text);
+      const [start, end] = trimmed(text, toJs(first), toJs(last));
+      const value = text.slice(start, end);
+      const position = toPython(start);
+      if (ctx.fill.take(value, position)) return;
+      await choose(ctx, picker, value, { file: filename, value, position }, shown.pages.clear);
       reveal(picker, shown.pages.box.querySelector('.picked'));
     };
     shown.pages.clear();
-    shown.pages.outline(marksOf(ctx, row), state.field);
+    shown.pages.outline(marksOf(ctx, row, text), state.field);
     box = shown.pages.box;
     applyZoom(box);
   } else {
@@ -123,7 +127,8 @@ function showDocument(ctx, doc, scrolled) {
       : 'Click a value, or drag across several words.';
   paper.replaceChildren(
     el('div', { class: 'view-bar' },
-      el('p', { class: 'muted' }, hint),
+      // While filling gaps, the question above says what to do
+      el('p', { class: 'muted' }, state.filling ? '' : hint),
       view === 'page' && segmented('Zoom', Object.keys(ZOOMS).map((name) => [name, name]), zoom, (name) => {
         const grown = ZOOMS[name].size / ZOOMS[zoom].size;
         const top = box.scrollTop * grown;
@@ -183,19 +188,26 @@ function reveal(picker, node) {
   if (hidden > 0) scrollBy({ top: hidden });
 }
 
-/** The values found in this document that are somewhere in its text. */
-function marksOf(ctx, row) {
-  return ctx.state.fields.flatMap((field) => {
+/** What to outline: the values found in this document, and any offered as the answer to a gap. */
+function marksOf(ctx, row, text) {
+  const { state } = ctx;
+  const found = state.fields.flatMap((field) => {
     const cell = row?.cells[field.field_id];
     return cell && cell.start !== null && cell.end !== null
       ? [{ field: field.field_id, label: field.label, start: cell.start, end: cell.end }]
       : [];
   });
+  const offered = (state.filling && row?.cells[state.field]?.guesses) || [];
+  const { toPython } = converter(text);
+  return found.concat(offered.flatMap((guess) => {
+    const at = occurrences(text, guess.value).find((o) => o.position === guess.start);
+    return at ? [{ field: state.field, label: 'Possible value', start: at.position, end: toPython(at.end), guess: true }] : [];
+  }));
 }
 
 function fillPage(ctx, page, text, row) {
   const { toJs } = converter(text);
-  const marks = marksOf(ctx, row)
+  const marks = marksOf(ctx, row, text)
     // The field being looked at wins if two share a value
     .sort((a, b) => a.start - b.start || (b.field === ctx.state.field) - (a.field === ctx.state.field));
   const parts = [];
@@ -206,60 +218,12 @@ function fillPage(ctx, page, text, row) {
     parts.push(text.slice(at, start));
     parts.push(el('mark', {
       'data-field': mark.field, title: mark.label,
-      class: mark.field === ctx.state.field ? 'current' : null,
+      class: mark.guess ? 'guess' : mark.field === ctx.state.field ? 'current' : null,
     }, text.slice(start, end)));
     at = end;
   }
   parts.push(text.slice(at));
   page.replaceChildren(...parts);
-}
-
-// -- Fields of this document -------------------------------------------------
-
-function drawFields(ctx, filename) {
-  const { state } = ctx;
-  const row = state.rows.find((r) => r.filename === filename);
-  if (!state.fields.length) {
-    return el('p', { class: 'muted pad' }, 'No fields yet. Select a value in the document, such as a total or a date.');
-  }
-  return el('ul', { class: 'values' }, state.fields.map((field) => {
-    const cell = row.cells[field.field_id];
-    const input = el('input', {
-      type: 'text', value: cell.value ?? '', 'aria-label': field.label, 'data-key': `value-${field.field_id}`,
-      placeholder: 'Not found', autocomplete: 'off',
-      onfocus: () => highlight(ctx, field.field_id),
-      onchange: () => {
-        if (input.value.trim() !== (cell.value ?? '')) ctx.setValue(field, filename, input.value);
-      },
-      onkeydown: (e) => {
-        if (e.key === 'Enter') input.blur();
-      },
-    });
-    const own = cell.status === 'typed';
-    return el('li', { class: `${cell.status}${field.field_id === state.field ? ' current' : ''}` },
-      el('div', { class: 'value-head' },
-        el('button', { type: 'button', class: 'name', onclick: () => highlight(ctx, field.field_id, true) }, field.label),
-        own && iconButton('undo', `Go back to the value that was found for ${field.label}`, () => ctx.setValue(field, filename, null)),
-        iconButton('edit', `Edit ${field.label}`, () => ctx.editField(field))),
-      input,
-      cell.error && el('p', { class: 'error' }, cell.error),
-      own && el('p', { class: 'muted' }, 'Typed by you'),
-      cell.unsure && el('p', { class: 'warm' }, 'Check this one'),
-      cell.status === 'found' && cell.choices.length > 1 && el('div', { class: 'choices' },
-        el('span', { class: 'muted' }, 'Also here:'),
-        cell.choices.slice(1).map((c) => button(c, () => ctx.setValue(field, filename, c), { class: 'chip' }))));
-  }));
-}
-
-function highlight(ctx, fieldId, scroll = false) {
-  ctx.state.field = fieldId;
-  document.querySelectorAll('.view-box [data-field]').forEach((m) => {
-    m.classList.toggle('current', m.dataset.field === fieldId);
-    if (m instanceof SVGElement && m.dataset.field === fieldId) m.parentNode.append(m); // on top
-  });
-  const mark = document.querySelector('.view-box .current');
-  if (scroll && !mark) toast('That value is not in the text of this document.');
-  mark?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 
 // -- Selecting a value -------------------------------------------------------
@@ -268,8 +232,10 @@ function watchSelection(ctx, page, picker, text, filename) {
   const { toPython } = converter(text);
   let timer;
   let last = '';
+  let pressed = false; // the mouse is still dragging
 
-  const read = () => {
+  /** `released` is set when the mouse has just let go, so the selection is complete. */
+  const read = (released = false) => {
     if (!page.isConnected) {
       document.removeEventListener('selectionchange', changed);
       return;
@@ -286,7 +252,12 @@ function watchSelection(ctx, page, picker, text, filename) {
     [start, end] = wholeWords(text, start, end);
     const value = text.slice(start, end);
     const id = `${start}:${end}`;
-    if (!value || id === last) return;
+    if (!value) return;
+    if (ctx.state.filling) {
+      if (pressed) return;
+      if (ctx.fill.take(value, toPython(start), { ask: !released })) return;
+    }
+    if (id === last) return;
     last = id;
     choose(ctx, picker, value, { file: filename, value, position: toPython(start) }, () => {
       last = '';
@@ -297,17 +268,18 @@ function watchSelection(ctx, page, picker, text, filename) {
     clearTimeout(timer);
     timer = setTimeout(read, 350);
   };
+  page.addEventListener('pointerdown', (e) => {
+    pressed = e.pointerType === 'mouse';
+  });
+  page.addEventListener('pointerup', (e) => {
+    if (e.pointerType !== 'mouse') return;
+    pressed = false;
+    if (!ctx.state.filling) return;
+    clearTimeout(timer);
+    // The selection settles just after the button comes up
+    setTimeout(() => read(true));
+  });
   document.addEventListener('selectionchange', changed);
-}
-
-/** Grow a selection to whole words, so a slip of the mouse does not cut a number short. */
-function wholeWords(text, start, end) {
-  while (start < end && /\s/.test(text[start])) start += 1;
-  while (end > start && /\s/.test(text[end - 1])) end -= 1;
-  while (start > 0 && start < end && /[^\s:]/.test(text[start - 1]) && text[start] !== ':') start -= 1;
-  while (end < text.length && end > start && /\S/.test(text[end])) end += 1;
-  while (end > start && /[,;:]/.test(text[end - 1])) end -= 1;
-  return [start, end];
 }
 
 /**

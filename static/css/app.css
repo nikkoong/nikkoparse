@@ -205,7 +205,7 @@ button:disabled {
   background: var(--fill);
   color: var(--ink);
 }
-input[type='text'], input[type='password'], select, textarea {
+input[type='text'], input[type='search'], input[type='password'], select, textarea {
   width: 100%;
   min-height: 34px;
   padding: 6px 10px;
@@ -242,6 +242,7 @@ textarea {
 }
 .segmented button {
   flex: 1;
+  white-space: nowrap;
   min-height: 28px;
   padding: 0 12px;
   border-radius: 7px;
@@ -306,6 +307,9 @@ textarea {
   font-weight: 600;
 }
 .title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
   min-height: 34px;
   padding: 0 8px;
@@ -313,6 +317,9 @@ textarea {
 }
 .title:hover {
   background: var(--fill);
+}
+.title .icon {
+  color: var(--soft);
 }
 .title h1 {
   overflow: hidden;
@@ -341,6 +348,7 @@ textarea {
 }
 .card-main {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 3px;
   padding: 18px 92px 18px 20px;
   border-radius: 14px;
@@ -350,6 +358,9 @@ textarea {
 a.card-main:hover {
   background: var(--fill);
 }
+div.card-main {
+  padding-right: 20px; /* nothing to make room for */
+}
 .card strong {
   font-size: 16px;
   overflow-wrap: anywhere;
@@ -357,6 +368,7 @@ a.card-main:hover {
 .card span {
   color: var(--soft);
   font-size: 13px;
+  overflow-wrap: anywhere;
 }
 .card .bad {
   color: var(--bad);
@@ -456,6 +468,42 @@ a.card-main:hover {
   gap: 8px;
   padding: 10px 12px 14px;
   border-top: 1px solid var(--line);
+}
+.group-head {
+  display: flex;
+  align-items: center;
+  padding-top: 8px;
+}
+.group-head h2 {
+  flex: 1;
+  min-width: 0;
+  padding-block: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.group-head .icon {
+  stroke-width: 3;
+}
+.layout-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px 10px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.layout-row select {
+  flex: 1;
+  min-width: 0;
+}
+.joined {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+.joined label {
+  flex: 1;
+  min-width: 0;
 }
 .entry {
   flex: 1;
@@ -605,9 +653,24 @@ summary {
   grid-template-columns: minmax(0, 1fr);
   gap: 10px;
 }
+.sheet-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.sheet-tools input {
+  flex: 0 1 260px;
+}
+.sheet-tools .segmented {
+  margin-left: auto;
+}
 .scroller {
   max-height: calc(100dvh - 150px);
   overflow: auto;
+  /* Keeps a cell reached by keyboard clear of the headings that stay put */
+  scroll-padding: 44px 0 0 190px;
   border-radius: 14px;
   background: var(--paper);
   box-shadow: var(--shadow);
@@ -636,7 +699,7 @@ thead th {
   font-size: 13px;
   font-weight: 600;
 }
-thead th:first-child, tbody th button, td button, thead th button {
+tbody th button, td button, thead .sort {
   padding: 9px 14px;
 }
 tr > :first-child {
@@ -661,10 +724,32 @@ table button:hover {
 table button:focus-visible {
   outline-offset: -2px;
 }
-thead button {
+.col-head {
   display: flex;
   align-items: center;
-  gap: 6px;
+  padding-right: 6px;
+}
+.col-head .sort {
+  display: flex;
+  flex: 0 1 auto;
+  width: auto;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+}
+th.money .col-head, th.number .col-head, th.percent .col-head {
+  flex-direction: row-reverse;
+  padding: 0 0 0 6px;
+}
+th.money .sort, th.number .sort, th.percent .sort {
+  flex-direction: row-reverse; /* the arrow goes left, so the name stays over its values */
+}
+
+.col-head .edit {
+  display: inline-grid;
+  flex: none;
+  width: 30px;
+  height: 30px;
 }
 thead .icon {
   width: 14px;
@@ -677,8 +762,10 @@ tbody th {
 td.money button, td.number button, td.percent button {
   text-align: right;
 }
-td.missing {
+td.missing, td.blank {
   color: var(--soft);
+}
+td.blank {
   background: var(--fill);
 }
 td.typed button, td.picked button {
@@ -791,6 +878,10 @@ td.unsure button::before {
   fill: color-mix(in srgb, var(--accent) 22%, transparent);
   stroke-width: 2;
 }
+.leaf .guess {
+  fill: color-mix(in srgb, var(--accent) 12%, transparent);
+  stroke-dasharray: 5 3;
+}
 .leaf .hover {
   fill: color-mix(in srgb, var(--accent) 10%, transparent);
   stroke-dasharray: 3 2;
@@ -804,6 +895,10 @@ mark {
   border-radius: 3px;
   background: var(--mark);
   color: inherit;
+}
+mark.guess {
+  background: none;
+  outline: 1px dashed var(--accent);
 }
 mark.current {
   background: var(--accent);
@@ -852,6 +947,9 @@ mark.current {
   align-items: center;
   gap: 6px;
   padding-top: 4px;
+}
+.verdicts {
+  padding-top: 2px;
 }
 .chip {
   max-width: 100%;
@@ -909,6 +1007,128 @@ mark.current {
 }
 .preview b {
   font-weight: 600;
+}
+
+/* Filling the gaps: a question above the document, which takes the rest of the window */
+.waiting.notice {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.waiting strong {
+  margin-right: 6px;
+}
+.ask {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 12px 16px;
+  border: 1px solid var(--accent);
+  border-radius: 14px;
+  background: var(--paper);
+  box-shadow: var(--shadow);
+}
+.ask-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.ask h2 {
+  font-size: 17px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.ask h2 b {
+  font-weight: 700;
+}
+.ask-head span {
+  flex: none;
+}
+.ask-answers, .ask-actions, .verdicts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.ask-answers input {
+  flex: 0 1 240px;
+}
+.ask-answers .chip {
+  min-height: 34px;
+  border: 1px solid var(--accent);
+  background: var(--tint);
+}
+.ask-answers .choices {
+  flex-basis: 100%;
+}
+.ask-answers .choices:empty {
+  display: none;
+}
+.ask-done {
+  margin-left: auto;
+}
+.filling#main {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  height: calc(100dvh - var(--top));
+}
+.filling > .ask {
+  flex: none;
+  max-height: 55%;
+  overflow-y: auto;
+}
+.filling > div:empty {
+  display: none;
+}
+.filling > div:not(.ask):has(.reader) {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+.filling .reader {
+  flex: 1;
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+}
+.filling .paper {
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+}
+.filling .paper > p {
+  display: none; /* leaves the second row to the document */
+}
+.filling .page, .filling .pages {
+  max-height: none;
+  min-height: 0;
+}
+.filling .inspector {
+  position: static;
+  max-height: 100%;
+}
+.filling .tools {
+  display: none;
+}
+/* Kept for screen readers */
+.skip:not(:focus) {
+  position: absolute;
+  clip-path: inset(50%);
+}
+.skip:focus {
+  position: fixed;
+  z-index: 30;
+  top: 8px;
+  left: 60px;
+}
+.spoken {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 /* Dialogs and messages */
@@ -1089,6 +1309,9 @@ label > .code {
     position: static;
     max-height: none;
   }
+  .filling .inspector {
+    display: none;
+  }
   /* The picker has to be in reach of the text it came from */
   .picker:not(:empty) {
     position: fixed;
@@ -1140,6 +1363,35 @@ label > .code {
   #main {
     padding: 12px;
   }
+  .filling#main {
+    gap: 8px;
+    padding: 8px 8px 0;
+  }
+  .filling .switcher {
+    display: none;
+  }
+  /* The question and the page both have to stay in view */
+  body.asking #toasts {
+    top: 6px;
+    bottom: auto;
+  }
+  .ask {
+    padding: 10px 12px;
+  }
+  .ask h2 {
+    font-size: 15px;
+  }
+  .ask-answers input {
+    flex: 1 1 140px;
+  }
+  /* One row of actions where it fits, to leave the page its room */
+  .ask-actions {
+    gap: 6px;
+  }
+  .ask-actions .btn {
+    padding: 0 9px;
+    font-size: 13px;
+  }
   .project .topbar .btn {
     width: 40px;
     padding: 0;
@@ -1154,6 +1406,9 @@ label > .code {
   tr > :first-child button {
     max-width: 130px;
   }
+  .scroller {
+    scroll-padding-left: 130px;
+  }
   .intro h2 {
     font-size: 26px;
   }
@@ -1164,17 +1419,17 @@ label > .code {
   }
 }
 @media (pointer: coarse) {
-  .btn, .btn.small, .link, .chip, .segmented button, .entry, .title, .name, table button {
+  .btn, .btn.small, .link, .chip, .ask-answers .chip, .segmented button, .entry, .title, .name, table button {
     min-height: 40px;
   }
-  .icon-btn {
+  .icon-btn, .col-head .edit {
     width: 40px;
     height: 40px;
   }
   .file .icon-btn {
     opacity: 1;
   }
-  input[type='text'], input[type='password'], select, textarea, label > .code {
+  input[type='text'], input[type='search'], input[type='password'], select, textarea, label > .code {
     min-height: 40px;
     font-size: 16px; /* anything smaller makes iOS zoom in */
   }

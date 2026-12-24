@@ -260,8 +260,11 @@ def suggest(fields: list[dict[str, Any]], docs: Mapping[str, Doc]) -> list[dict[
             if found.label.lower() in labels or found.known in known:
                 continue
             name = found.label.lower() if found.known is None else KNOWN_FIELDS[found.known].label
-            # A rate and an amount of the same name are two things
-            key = (name, "money" if found.kind == "number" else found.kind)
+            # A rate and an amount of the same name are two things, but one company
+            # may number its invoices 1042 and another INV-1042
+            coded = found.known is not None and KNOWN_FIELDS[found.known].value_type == "text"
+            alike = "text" if coded else "money"
+            key = (name, alike if found.kind == "number" else found.kind)
             parts = joined.setdefault(key, [])
             if all(there != layout for there, _ in parts):
                 parts.append((layout, found))
@@ -274,7 +277,8 @@ def suggest(fields: list[dict[str, Any]], docs: Mapping[str, Doc]) -> list[dict[
         if label.lower() in labels:
             continue
         labels.add(label.lower())
-        kind = Counter(part.kind for _, part in parts).most_common(1)[0][0]
+        kinds = Counter(part.kind for _, part in parts)
+        kind = "text" if "text" in kinds else kinds.most_common(1)[0][0]
         values = [" ".join(v.split()) for _, part in parts for v in part.spots.values()]
         field = new_field(label, kind)
         field["regex_patterns"] = [{**p, "layout": layout} for layout, part in parts for p in part.patterns]

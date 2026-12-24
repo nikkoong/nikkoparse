@@ -13,9 +13,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from app import create_app  # noqa: E402
-from core import liteparse  # noqa: E402
-from core.documents import Doc  # noqa: E402
+from app import create_app
+from core import liteparse
+from core.documents import Doc
 
 
 def as_docs(texts: dict[str, str], layout: str | None = None) -> dict[str, Doc]:

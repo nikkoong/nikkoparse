@@ -1,10 +1,12 @@
 import { api } from './api.js';
-import { fieldDialog, aiDialog, exportDialog } from './dialogs.js';
-import { ask, attempt, button, confirm, el, fill, icon, iconButton, plural, themePicker, toast } from './dom.js';
+import { documents, watchDrops } from './adding.js';
+import { fieldDialog, exportDialog, settingsDialog } from './dialogs.js';
+import { attempt, button, el, fill, icon, iconButton, plural, themePicker, toast } from './dom.js';
+import { fillGaps } from './fill.js';
+import { several } from './layouts.js';
+import { documentList, entry, locked } from './sidebar.js';
 import { drawTable } from './table.js';
 import { drawDocument } from './viewer.js';
-
-const AT_ONCE = 2; // PDFs read at the same time
 
 /**
  * One project. `state` holds what the server last said; anything that changes
@@ -16,11 +18,15 @@ export async function showProject(app, id) {
     project: null,
     fields: [],
     rows: [],
+    layouts: [],
+    gaps: [], // what is left to check, in the order to take it
+    filling: null, // set while the gaps are being gone through
+    // How the table is being looked at, and where the keyboard was in it
+    table: { sort: null, query: '', needs: false, scroll: [0, 0], cursor: { row: '', column: 0, item: 0 } },
     suggestions: [],
     view: decodeURIComponent(location.hash.slice(1)) || null, // a filename, or null for the table
     field: null, // the field being looked at in a document
     reading: [], // names of PDFs being read
-    held: new Map(), // PDFs that failed, so a password can be tried on them
   };
 
   const side = el('aside', { class: 'sidebar', 'aria-label': 'Documents' });
@@ -29,7 +35,7 @@ export async function showProject(app, id) {
   const input = el('input', {
     type: 'file', accept: '.pdf,application/pdf', multiple: true, hidden: true,
     onchange: () => {
-      add([...input.files]);
+      docs.add([...input.files]);
       input.value = '';
     },
   });
@@ -38,21 +44,31 @@ export async function showProject(app, id) {
     state,
     api,
     chooseFiles: () => input.click(),
-    async refresh({ suggest = false, background = false } = {}) {
+    /** Fetch the project and its table again, without drawing. */
+    async load() {
       const [project, results] = await Promise.all([api.project(id), api.results(id)]);
-      Object.assign(state, { project, fields: results.fields, rows: results.rows });
+      const { fields, rows, layouts, gaps } = results;
+      Object.assign(state, { project, fields, rows, layouts, gaps });
       if (state.view && !project.files.some((f) => f.filename === state.view && f.parsed)) state.view = null;
+    },
+    async refresh({ suggest = false, background = false } = {}) {
+      await ctx.load();
       draw({ background });
-      if (suggest) {
-        state.suggestions = (await attempt(() => api.suggestions(id))) || [];
-        draw({ background: true });
-      }
+      if (suggest) await ctx.suggestAgain();
+    },
+    async suggestAgain() {
+      state.suggestions = (await attempt(() => api.suggestions(id))) || [];
+      draw({ background: true });
     },
     open(filename, field = null) {
+      const inside = main.contains(document.activeElement);
+      state.filling = null;
       state.view = filename;
       state.field = field;
       history.replaceState(null, '', filename ? `#${encodeURIComponent(filename)}` : location.pathname);
       draw();
+      // What had the keyboard is gone with the old view
+      if (inside && !main.contains(document.activeElement)) main.focus({ preventScroll: true });
       window.scrollTo(0, 0);
     },
     editField: (field) => fieldDialog(ctx, field),
@@ -81,170 +97,100 @@ export async function showProject(app, id) {
         : api.setValue(id, field.field_id, filename, value)));
       await ctx.refresh();
     },
-  };
-
-  // -- Reading PDFs ----------------------------------------------------------
-
-  async function add(files) {
-    const pdfs = files.filter((f) => /\.pdf$/i.test(f.name));
-    if (!pdfs.length) {
-      if (files.length) toast('Only PDFs can be added.');
-      return;
-    }
-    const queue = [...pdfs];
-    const tally = { added: 0, skipped: 0, failed: 0 };
-    state.reading.push(...pdfs.map((f) => f.name));
-    draw({ background: true });
-    const work = async () => {
-      for (let file = queue.shift(); file; file = queue.shift()) {
-        try {
-          const result = await api.addFile(id, file);
-          if (result.skipped) tally.skipped += 1;
-          else if (result.parsed) tally.added += 1;
-          else {
-            tally.failed += 1;
-            state.held.set(result.filename, file);
-          }
-        } catch (error) {
-          tally.failed += 1;
-          tally.message = error.message;
-        }
-        state.reading.splice(state.reading.indexOf(file.name), 1);
-        state.project = (await attempt(() => api.project(id))) || state.project;
-        draw({ background: true });
-      }
-    };
-    await Promise.all(Array.from({ length: AT_ONCE }, work));
-    await ctx.refresh({ suggest: true, background: true });
-    const said = [
-      tally.added && `Added ${plural(tally.added, 'document')}.`,
-      tally.skipped && `${plural(tally.skipped, 'was', 'were')} already here.`,
-      tally.failed && (tally.message || `${tally.failed} could not be read.`),
-    ];
-    toast(said.filter(Boolean).join(' '));
-  }
-
-  const unlock = (file) => {
-    const pdf = state.held.get(file.filename);
-    if (!pdf) {
-      toast('Add the PDF again to enter its password.');
-      return;
-    }
-    ask(`Unlock ${file.filename}`, 'Password', { verb: 'Unlock', type: 'password', hint: 'Used once to read the PDF, and not saved.' },
-      async (password) => {
-        const result = await api.addFile(id, pdf, password);
-        if (!result.parsed && /password/.test(result.error)) throw new Error('That password did not work.');
-        await ctx.refresh({ suggest: true });
-        if (!result.parsed) toast(result.error);
+    async setChecked(field, filename, checked) {
+      await attempt(() => api.setChecked(id, field.field_id, [filename], checked));
+      await ctx.refresh();
+    },
+    /** A value that is there has to be blanked; a blank only has to be confirmed. */
+    async notHere(field, filename) {
+      const there = state.rows.find((r) => r.filename === filename).cells[field.field_id].value !== null;
+      if (there) await ctx.setValue(field, filename, '');
+      else await ctx.setChecked(field, filename, true);
+      toast(`${field.label} marked as not in ${filename}.`, {
+        label: 'Undo',
+        run: () => (there ? ctx.setValue(field, filename, null) : ctx.setChecked(field, filename, false)),
       });
+    },
+    draw: (options) => draw(options),
   };
-
-  const remove = async (file) => {
-    if (file.parsed) {
-      const sure = await confirm('Remove document?',
-        `${file.filename} and any corrections you made to its values will be removed from this project. The PDF itself is not touched.`,
-        'Remove');
-      if (!sure) return;
-    }
-    await attempt(() => api.removeFile(id, file.filename));
-    await ctx.refresh({ suggest: true });
-  };
+  ctx.fill = fillGaps(ctx);
+  const docs = documents(ctx);
+  const { unlock, remove } = docs;
 
   // -- Drawing ---------------------------------------------------------------
 
   let shown; // the view on screen
+  const extras = el('div');
+  const content = el('div');
 
   /** Draw everything. In the background, an open document is left alone, so that
       a selection or a half-typed value in it is not lost. */
   function draw({ background = false } = {}) {
+    if (state.filling) ctx.fill.aim();
     const { project } = state;
     const good = project.files.filter((f) => f.parsed);
     document.title = `${project.name}: nikkoParse`;
 
-    const focused = document.activeElement?.dataset?.key;
+    const before = document.activeElement;
+    const focused = before?.dataset?.key;
+    const caret = before?.selectionStart;
     bar.replaceChildren(
       el('a', { class: 'icon-btn', href: '/', 'aria-label': 'All projects', title: 'All projects' }, icon('back')),
       el('button', {
-        type: 'button', class: 'title', title: 'Rename',
-        onclick: () => ask('Rename project', 'Name', { value: project.name }, async (name) => {
-          await api.renameProject(id, name);
-          await ctx.refresh();
-        }),
-      }, el('h1', {}, project.name)),
+        type: 'button', class: 'title', title: 'Project settings', 'data-key': 'settings', onclick: () => settingsDialog(ctx),
+      }, el('h1', {}, project.name), icon('more')),
       el('span', { class: 'grow' }),
       button([icon('plus'), el('span', {}, 'Add PDFs')], ctx.chooseFiles, { 'aria-label': 'Add PDFs' }),
       button([icon('export'), el('span', {}, 'Export')], () => exportDialog(ctx), {
         class: 'btn primary', 'aria-label': 'Export', disabled: !state.fields.length || !good.length,
       }));
 
-    const entry = (name, filename, sign) =>
-      el('button', {
-        type: 'button', class: 'entry', 'data-key': `entry-${filename || ''}`,
-        'aria-current': state.view === filename ? 'true' : null,
-        onclick: () => ctx.open(filename),
-      }, icon(sign), el('span', {}, name));
+    fill(side,
+      el('div', { class: 'side-list' }, entry(ctx, 'All documents', null, 'table'), documentList(ctx, docs)),
+      el('div', { class: 'side-foot' }, themePicker()));
 
-    side.replaceChildren(
-      el('div', { class: 'side-list' },
-        entry('All documents', null, 'table'),
-        el('h2', {}, 'Documents'),
-        el('ul', {}, project.files.map((f) =>
-          el('li', { class: f.parsed ? 'file' : 'file failed' },
-            f.parsed
-              ? entry(f.filename, f.filename, 'doc')
-              : el('div', { class: 'entry' }, icon(/password/.test(f.error) ? 'lock' : 'warn'),
-                el('span', {}, f.filename, el('small', {}, f.error || 'Could not be read'))),
-            /password/.test(f.error || '') && button('Unlock', () => unlock(f), { class: 'btn small' }),
-            iconButton('trash', `Remove ${f.filename}`, () => remove(f)))),
-        state.reading.map((name) => el('li', { class: 'file reading' }, el('div', { class: 'entry' }, el('i', { class: 'spinner' }), el('span', {}, name))))),
-      ),
-      el('div', { class: 'side-foot' },
-        button('Ask an AI for patterns…', () => aiDialog(ctx), { class: 'link', disabled: !good.length }),
-        themePicker()));
-
-    if (background && state.view && shown === state.view) return;
-    shown = state.view;
+    // A copy of the PDF that has turned up since the document was opened shows its pages
+    const open = project.files.find((f) => f.filename === state.view);
+    const showing = open && `${open.filename}/${open.added_at}/${open.has_pdf}`;
     const failed = project.files.filter((f) => !f.parsed);
-    fill(main,
+    const option = (f) => el('option', { value: f.filename, selected: f.filename === state.view }, f.filename);
+    main.classList.toggle('filling', Boolean(state.filling));
+    document.body.classList.toggle('asking', Boolean(state.filling));
+    fill(extras,
       el('div', { class: 'narrow-only switcher' },
-        el('select', { 'aria-label': 'Show', onchange: (e) => ctx.open(e.target.value || null) },
+        el('select', { 'aria-label': 'Show', 'data-key': 'switcher', onchange: (e) => ctx.open(e.target.value || null) },
           el('option', { value: '', selected: !state.view }, 'All documents'),
-          good.map((f) => el('option', { value: f.filename, selected: f.filename === state.view }, f.filename))),
+          several(state)
+            ? state.layouts.map((one) => el('optgroup', { label: one.name }, good.filter((f) => f.layout === one.id).map(option)))
+            : good.map(option)),
         failed.length > 0 && el('ul', { class: 'troubles' }, failed.map((f) =>
           el('li', {}, el('span', {}, `${f.filename}: ${f.error}`),
-            /password/.test(f.error || '') && button('Unlock', () => unlock(f)),
+            locked(f) && button('Unlock', () => unlock(f)),
             iconButton('trash', `Remove ${f.filename}`, () => remove(f)))))),
       state.reading.length > 0 && el('p', { class: 'notice', role: 'status' }, el('i', { class: 'spinner' }),
-        `Reading ${plural(state.reading.length, 'document')}. Scans take longer.`),
-      state.view ? drawDocument(ctx) : drawTable(ctx),
-      good.length > 0 && el('div', { class: 'narrow-only tools' },
-        state.view
-          ? button('Remove this document', () => remove(good.find((f) => f.filename === state.view)), { class: 'link' })
-          : button('Ask an AI for patterns…', () => aiDialog(ctx), { class: 'link' })));
+        `Reading ${plural(state.reading.length, 'document')}. Scans take longer.`));
+    if (!(background && showing && shown === showing)) {
+      shown = showing;
+      fill(content,
+        state.view ? drawDocument(ctx) : drawTable(ctx),
+        state.view && el('div', { class: 'narrow-only tools' },
+          button('Remove this document', () => remove(open), { class: 'link' })));
+    }
+    fill(main, extras, state.filling && ctx.fill.drawBar(), content, ctx.fill.live);
 
-    if (focused) document.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+    const again = focused && document.querySelector(`[data-key="${CSS.escape(focused)}"]`);
+    if (again && again !== document.activeElement) {
+      again.focus({ preventScroll: true });
+      if (typeof caret === 'number') again.setSelectionRange(caret, caret);
+    }
   }
 
-  // -- Dropping files anywhere -----------------------------------------------
-
-  const carries = (e) => e.dataTransfer?.types.includes('Files');
-  window.addEventListener('dragover', (e) => {
-    if (!carries(e)) return;
-    e.preventDefault();
-    document.body.classList.add('dropping');
-  });
-  window.addEventListener('dragleave', (e) => {
-    if (!e.relatedTarget) document.body.classList.remove('dropping');
-  });
-  window.addEventListener('drop', (e) => {
-    if (!carries(e)) return;
-    e.preventDefault();
-    document.body.classList.remove('dropping');
-    add([...e.dataTransfer.files]);
-  });
-
+  watchDrops(docs.add);
   state.project = await api.project(id);
-  app.replaceChildren(bar, side, main, input);
+  const skip = button('Skip the list of documents', () => {
+    (main.querySelector('[data-key="go-through"], [data-key="ask-type"], [role="grid"] [tabindex="0"], .view-box') || main).focus();
+  }, { class: 'btn skip' });
+  app.replaceChildren(skip, bar, side, main, input);
   app.className = 'project';
   await ctx.refresh({ suggest: true });
 }

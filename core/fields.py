@@ -11,7 +11,7 @@ from core import columns
 from core.documents import Doc
 from core.errors import NikkoParseError, NotFoundError
 from core.migrate import value_type as known_type
-from core.patterns import SAMPLE, Example, check_pattern, hits, learn, locate
+from core.patterns import SAMPLE, Example, check_pattern, hits, learn, locate, misses
 from core.storage import Project, clean_name
 from core.values import detect_type
 
@@ -202,5 +202,8 @@ def _with_column(
         covered |= hit
     if not chosen:
         return list(learned)
+    if len(covered) == len(placed):
+        # The words are a second opinion, so those that mislead in an example are left out
+        learned = [p for p in learned if not any(misses(p, e, doc.text) for e, doc, _ in placed)]
     by_words = sum(1 for e, doc, _ in placed if hits(learned, e, doc.text))
     return [*chosen, *learned] if len(covered) >= by_words else [*learned, *chosen]

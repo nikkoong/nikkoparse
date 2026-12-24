@@ -104,6 +104,18 @@ class TestColumnRule:
         teach(field, docs)
         assert [read_cell(field, docs[n])["value"] for n in "abcd"] == ["80.00", "95.00", "60.00", "75.00"]
 
+    def test_words_that_mislead_in_an_example_have_no_say(self) -> None:
+        """On the first payslip both columns are the same, so either could be meant."""
+        docs = {
+            "a": document("a", payslip("500.00", "500.00")), "b": document("b", payslip("650.00", "1,150.00")),
+            "c": document("c", payslip("700.00", "1,850.00")),
+        }  # fmt: skip
+        field = picked(docs, "b", "1,150.00")
+        add_example(field, "a", "500.00", docs["a"].text.rindex("500.00"))
+        teach(field, docs)
+        cell = read_cell(field, docs["c"])
+        assert (cell["value"], cell["unsure"]) == ("1,850.00", False)
+
     def test_a_single_value_beside_its_name(self) -> None:
         """A scan may run the words of two lines together, but not their places."""
         docs = {

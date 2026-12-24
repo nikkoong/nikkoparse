@@ -22,8 +22,10 @@ _MONTH = (
     r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
     r"|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?"
 )
-# OCR can leave wide gaps inside a written date, so spaces are \s+ throughout
+# OCR can leave wide gaps inside a written date, so spaces are \s+ throughout.
+# A date never starts inside a number: "$412.81 August 31, 2025" is not "81 August 31".
 _DATE = (
+    r"(?<!\d)(?<!\d[.,])"
     r"(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}"
     r"|\d{1,2}[-/.]\d{1,2}[-/.](?:\d{4}|\d{2})"
     rf"|{_MONTH}[^\S\n]+\d{{1,2}}(?:st|nd|rd|th)?,?[^\S\n]+\d{{4}}"
