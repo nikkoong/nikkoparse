@@ -11,12 +11,13 @@ permissions:
 jobs:
   test:
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-        python: ['3.9', '3.13']
-        exclude:
-          - os: macos-latest
-            python: '3.9'
+        include:
+          # The oldest Python that nikkoParse supports. Newer Ubuntu images do not have it.
+          - { os: ubuntu-24.04, python: '3.9' }
+          - { os: ubuntu-latest, python: '3.13' }
+          - { os: macos-latest, python: '3.13' }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
